@@ -3270,6 +3270,18 @@ export function FilmDirectorView({
               {previewVersion && activeProject && <DialogueCheckPanel
                 key={'check-'+productionVideo.videoUrl+'-'+activeProject.id+'-'+activeProject.version}
                 video={productionVideo} project={activeProject} characters={characters} gate={videoShareGateRef.current}
+                onReview={seconds=>{
+                  const player=productionPreviewRef.current;
+                  if(!player || player.getAttribute('src')!==productionVideo.videoUrl ||
+                      !historicalExportCurrent || isVideoShareLeaseActive() || directing ||
+                      !Number.isFinite(seconds) || seconds<0 || seconds>=productionVideo.durationSec)return;
+                  player.scrollIntoView({block:'center'});
+                  const manual=()=>{
+                    if(player===productionPreviewRef.current && player.getAttribute('src')===productionVideo.videoUrl)
+                      setError('Bitte tippe in der Vorschau auf Wiedergabe.');
+                  };
+                  try{player.currentTime=seconds;void player.play().catch(manual);}catch{manual();}
+                }}
                 disabled={videoShareInProgress || directing} onBusy={setCompactBusy} onStart={()=>productionPreviewRef.current?.pause()}/>}
               {downloadFallbackAvailable && productionVideo && productionVideoProjectId === activeProject?.id && (
                 <div className="space-y-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-3">

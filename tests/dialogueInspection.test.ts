@@ -99,6 +99,31 @@ test('a narrow warm lip has local green contrast when the red channel nearly mat
   }
 });
 
+test('a dark mouth split by a dim row requires a second, contiguous brightness measurement',()=>{
+  const picture=box(0,.68);
+  const mark=(from:number,until:number,left:number,right:number,rgba:number[])=>{
+    for(let y=from;y<until;y++)for(let x=left;x<right;x++)picture.set(rgba,4*(y*width+x));
+  };
+  mark(270,273,160,197,[38,17,20,255]);
+  mark(273,274,160,197,[16,11,13,255]);
+  mark(274,276,160,197,[35,13,16,255]);
+  const result=readLipPixels(picture);
+  assert.equal(result?.shape,'open');
+  assert.equal(result?.depth,6);
+  assert.equal(result?.basis,'luma');
+  for(const band of [[110,84,66,255],[10,14,62,255],[0,0,0,255],[16,11,13,0]]){
+    mark(273,274,160,197,band);
+    assert.equal(readLipPixels(picture)?.shape,'unclear');
+  }
+  // One short dark mark is insufficient evidence across the aperture.
+  mark(273,274,176,181,[16,11,13,255]);
+  assert.equal(readLipPixels(picture)?.shape,'unclear');
+  // Shadow below the line or a lone dark line cannot supply the evidence.
+  mark(273,276,160,197,[122,88,69,255]);
+  mark(276,283,160,197,[11,8,7,255]);
+  assert.equal(readLipPixels(picture)?.shape,'unclear');
+});
+
 test('a dark desaturated band inside the lips stays open after a small chroma rounding change',()=>{
   const picture=box(6,.9);
   for(let blue=42;blue<=52;blue++) {

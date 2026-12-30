@@ -15,6 +15,7 @@ type Props={
   disabled:boolean;
   onBusy:(value:boolean)=>void;
   onStart:()=>void;
+  onReview?:(seconds:number)=>void;
 };
 const button='min-h-[44px] w-full rounded-lg border border-sky-300/30 px-3 text-sm font-semibold text-sky-100 disabled:opacity-50';
 
@@ -47,7 +48,7 @@ function CastChecks({data,project,characters}:{data:DialogueResult}&Pick<Props,'
   </details>;
 }
 
-function Evidence({data,project,characters}:{data:DialogueResult}&Pick<Props,'project'|'characters'>){
+function Evidence({data,project,characters,disabled,onReview}:{data:DialogueResult}&Pick<Props,'project'|'characters'|'disabled'|'onReview'>){
   const failed=data.lines.filter(row=>!row.matched);
   const pictures=data.measurements;
   const unclear=pictures.filter(r=>!r.measurement || r.measurement.shape==='unclear');
@@ -56,7 +57,11 @@ function Evidence({data,project,characters}:{data:DialogueResult}&Pick<Props,'pr
   const vowels=pictures.filter(r=>r.vowel);
   const summary=(rows:typeof pictures)=>rows.filter(r=>r.matched).length+' von '+rows.length;
   const max=Math.max(...data.lines.map(r=>Math.abs(r.lagMs)));
-  const examples=pictures.filter(r=>r.image).sort((a,b)=>Number(b.matched)-Number(a.matched));
+  const examples=pictures.filter(r=>r.image && r.matched);
+  const review=pictures.filter(r=>!r.matched);
+  const extra=pictures.filter(r=>r.measurement?.basis==='luma').length;
+  const [chosen,setChosen]=useState(0);
+  const active=review[chosen];
   return <div className="space-y-2 text-sm leading-relaxed">
     <p className={failed.length?'text-amber-100':'text-emerald-200'}>
       {data.lines.length-failed.length} von {data.lines.length} Sprechzeilen im Filmton bestätigt.
@@ -65,6 +70,7 @@ function Evidence({data,project,characters}:{data:DialogueResult}&Pick<Props,'pr
     {!!failed.length && <p>Höre in Szene {failed[0].scene} bei Zeile {failed[0].line} noch einmal hin. Die Tonspur weicht ab oder ist nicht eindeutig messbar.</p>}
     {!!pictures.length ? <>
       <p>{summary(pictures)} Mundstellungen passen zur erwarteten Lautgruppe. {unclear.length} unklar, {mismatches.length} abweichend.</p>
+      {extra>0 && <p className="text-xs text-slate-300">Zusätzliche Messung der Helligkeit zwischen den Lippen in {extra} {extra===1?'Bild':'Bildern'}.</p>}
       <ul className="text-xs text-slate-300">
         {!!sealed.length && <li>Lippenschluss bei M, B oder P · {summary(sealed)}</li>}
         {!!vowels.length && <li>Offene Vokale wie A oder Ä · {summary(vowels)}</li>}
@@ -74,20 +80,32 @@ function Evidence({data,project,characters}:{data:DialogueResult}&Pick<Props,'pr
         {examples.map(row=><figure key={row.frame} className="min-w-0">
           <img src={row.image} width="216" height="156" alt={'Filmbild '+(row.frame+1)} className="w-full rounded-lg" />
           <figcaption className="pt-1 text-[11px] leading-relaxed text-slate-200">
-            {(row.frame/fps).toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})} s · {row.matched
-              ? (row.vowel?'offen':'geschlossen')
-              : (!row.measurement || row.measurement.shape==='unclear'?'unklar':row.vowel?'offen erwartet':'geschlossen erwartet')}
+            {(row.frame/fps).toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})} s · {row.vowel?'offen':'geschlossen'}
           </figcaption>
         </figure>)}
       </div>
       {!!mismatches.length && <p className="text-xs text-amber-100">Prüfe Szene {mismatches[0].scene}, Zeile {mismatches[0].line}. Auch Licht und Kamerawinkel können die Messung beeinflussen.</p>}
+      {active && <div className="min-w-0 space-y-2 rounded-lg border border-amber-200/20 p-2">
+        <label className="block text-xs text-amber-100">Diese Stellen noch ansehen
+          <select className="mt-1 block min-h-[44px] w-full min-w-0 max-w-full rounded-lg bg-slate-900 px-2 text-sm text-white"
+            value={chosen} onChange={event=>setChosen(Number(event.currentTarget.value))}>
+            {review.map((r,i)=><option value={i} key={r.frame}>
+              {(r.frame/fps).toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})} s · {r.measurement && r.measurement.shape!=='unclear'?'Abweichung':'Unklar'}
+            </option>)}
+          </select>
+        </label>
+        {active.review && <img src={active.review} width="360" height="244" className="w-full rounded-lg" alt={'Ausschnitt aus Filmbild '+(active.frame+1)}/>}
+        <p className="text-xs text-slate-200">Szene {active.scene}, Zeile {active.line} · Bild {active.frame+1} · {active.vowel?'Offener Mund erwartet':'Lippenschluss erwartet'}</p>
+        {onReview && <button type="button" className={button} disabled={disabled}
+          onClick={()=>onReview(Math.max(0,active.frame/fps-.75))}>Stelle im Film abspielen</button>}
+      </div>}
       <p className="text-xs text-slate-300">Stichprobe an {pictures.length} von {data.targets} geeigneten Zeitpunkten. Verglichen werden Thorstens Lautzeiten und sichtbare Mundöffnungen in 3D-Nahaufnahmen. Stimme, Ausdruck und weitere Laute bitte selbst beurteilen.</p>
     </> : <p className="text-xs text-amber-100">Keine passenden Mundstellungen prüfbar. Die Tonprüfung allein bestätigt die Lippenbewegung nicht.</p>}
     <CastChecks data={data} project={project} characters={characters}/>
   </div>;
 }
 
-export function DialogueCheckPanel({video,project,characters,gate,disabled,onBusy,onStart}:Props){
+export function DialogueCheckPanel({video,project,characters,gate,disabled,onBusy,onStart,onReview}:Props){
   const running=useRef<AbortController|null>(null);
   const mounted=useRef(false);
   const [progress,setProgress]=useState<number|null>(null);
@@ -95,6 +113,7 @@ export function DialogueCheckPanel({video,project,characters,gate,disabled,onBus
   const [result,setResult]=useState<DialogueResult>();
   useEffect(()=>{
     mounted.current=true;
+    setResult(undefined);setProgress(null);setNotice('');
     return ()=>{mounted.current=false;running.current?.abort();};
   },[video,project.id,project.version]);
   if(!canInspectDialogue(video,project))return null;
@@ -129,7 +148,7 @@ export function DialogueCheckPanel({video,project,characters,gate,disabled,onBus
     {progress!==null ? <>
       <p role="status" className="text-xs text-slate-200">{progress<35?'Ton prüfen':'Nahaufnahmen prüfen'} · {progress} %</p>
       <button type="button" className={button} onClick={()=>running.current?.abort()}>Prüfung abbrechen</button>
-    </> : result ? <div role="status"><Evidence data={result} project={project} characters={characters}/></div> :
+    </> : result ? <div role="status"><Evidence data={result} project={project} characters={characters} disabled={disabled} onReview={onReview}/></div> :
       <button type="button" className={button} disabled={disabled} onClick={check}>Ton und Lippen prüfen</button>}
     {notice && <p role="status" className="text-xs text-amber-100">{notice}</p>}
   </section>;

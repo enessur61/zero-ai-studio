@@ -2,7 +2,7 @@
  * Analyse decoded pixels at 360×640. No glyph, hidden marker, expected sound,
  * player clock or animation state enters the classifier. Non-face regions,
  * transitions and other framing can legitimately be unreadable. */
-export type LipMeasurement={x:number;y:number;width:number;depth:number;shape:'sealed'|'open'|'unclear'};
+export type LipMeasurement={x:number;y:number;width:number;depth:number;shape:'sealed'|'open'|'unclear';basis?:'luma'};
 export const LIP_WIDTH=360, LIP_HEIGHT=640;
 export function readLipPixels(rgba:Uint8Array|Uint8ClampedArray):LipMeasurement|undefined {
   const w=LIP_WIDTH, stride=w*4;
@@ -80,5 +80,36 @@ export function readLipPixels(rgba:Uint8Array|Uint8ClampedArray):LipMeasurement|
   const x=Math.round((best[0].x+best.at(-1)!.x)*.5);
   const y=Math.round(middle.reduce((s,p)=>s+p.y,0)/middle.length);
   const depth=middle.map(p=>p.depth).sort((a,b)=>a-b)[Math.floor(middle.length/2)];
+  if(depth===2 || depth===3){
+    // At low light a colour conversion can split the aperture. Validate
+    // only a previously located ambiguous mouth. Require a contiguous
+    // luminance trough through its centre in two thirds of the columns.
+    // Closed lips, missing faces and isolated marks are never promoted.
+    const luma=(i:number)=>(77*rgba[i]+150*rgba[i+1]+29*rgba[i+2]+128)>>8;
+    const spans:number[]=[];
+    const radius=Math.floor(width/4);
+    for(let col=x-radius;col<=x+radius;col++){
+      const mid=y*stride+4*col;
+      const up=mid-14*stride,down=mid+14*stride;
+      if(!skin(up)||!skin(down))continue;
+      const threshold=Math.min(luma(up),luma(down))*.4;
+      const dim=(i:number)=>{
+        const level=luma(i);
+        return rgba[i+3]===255 && level>=6 && level<threshold &&
+          rgba[i+2]<=rgba[i]+12 && rgba[i+1]<=rgba[i]+5;
+      };
+      if(!dim(mid))continue;
+      let a=0,b=0;
+      while(a<10 && dim(mid-(a+1)*stride))a++;
+      while(b<10 && dim(mid+(b+1)*stride))b++;
+      const rows=1+a+b;
+      if(a<10 && b<10 && rows>=5 && rows<=14 &&
+          luma(mid-(a+1)*stride)>=threshold && luma(mid+(b+1)*stride)>=threshold)spans.push(rows);
+    }
+    if(spans.length*3>=2*(radius*2+1)){
+      const aperture=spans.sort((a,b)=>a-b)[Math.floor(spans.length/2)];
+      return {x,y,width,depth:aperture,shape:'open',basis:'luma'};
+    }
+  }
   return {x,y,width,depth,shape:depth>=4?'open':depth<=1?'sealed':'unclear'};
 }

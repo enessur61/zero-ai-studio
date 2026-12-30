@@ -11,7 +11,7 @@ import {showingHarborResponse} from './signalRoom.ts';
 
 type Source = Pick<VideoRenderResult,'blob'|'sizeBytes'|'durationSec'|'mimeType'|'hasAudioTrack'|
   'audioTrackMetadataVerified'|'fullSceneClipsUsed'|'videoDecodeVerified'>;
-type Observation=LipTarget & {measurement?:LipMeasurement;image?:string;matched:boolean};
+type Observation=LipTarget & {measurement?:LipMeasurement;image?:string;review?:string;matched:boolean};
 type StageObservation=CastTarget & {result?:ReturnType<typeof checkStageAssignment>;image?:string};
 export const incompatible='Diese Prüfung braucht eine lokal lesbare Hochkant-MP4 mit 24 Bildern pro Sekunde und Stereoton.';
 
@@ -49,14 +49,14 @@ async function filmAudio(track:InputAudioTrack,duration:number,signal:AbortSigna
   return samples;
 }
 
-// Retain at most one readable still per pose and one contrary result for
-// human review. Keep the crop independent of the target and the detector.
-function thumbnail(canvas:HTMLCanvasElement|OffscreenCanvas,top=177,rows=156) {
+// Retain one example per readable pose and a bounded set of wider review
+// images. Keep the crop independent of the target and the detector.
+function thumbnail(canvas:HTMLCanvasElement|OffscreenCanvas,top=177,rows=156,columns=216) {
   const crop=document.createElement('canvas');
-  crop.width=216;crop.height=rows;
+  crop.width=columns;crop.height=rows;
   const ctx=crop.getContext('2d');
   if(!ctx)return;
-  ctx.drawImage(canvas,72,top,crop.width,crop.height,0,0,crop.width,crop.height);
+  ctx.drawImage(canvas,(width-columns)/2,top,crop.width,crop.height,0,0,crop.width,crop.height);
   return crop.toDataURL('image/jpeg',.92);
 }
 
@@ -103,7 +103,7 @@ export async function inspectDialogueMovie(source:Source,project:StudioProject,s
     const sink=new CanvasSink(video,{width,height,fit:'fill',poolSize:2});
     progress?.(35);
     const times=work.map(frame=>(frame+.5)/fps);
-    let done=0;
+    let done=0,reviews=0;
     for await(const item of sink.canvasesAtTimestamps(times)) {
       signal.throwIfAborted();
       const frame=work[done];
@@ -116,10 +116,13 @@ export async function inspectDialogueMovie(source:Source,project:StudioProject,s
       if(p?.frame===frame){
         const measurement=readLipPixels(pixels);
         const matched=measurement?.shape===(p.vowel?'open':'sealed');
-        const key=!measurement || measurement.shape==='unclear'?'unknown':matched?measurement.shape:'mismatch';
-        const image=examples.has(key)?undefined:thumbnail(item.canvas);
-        examples.add(key);
-        measurements.push({...p,measurement,matched,image});
+        const key=measurement?.shape;
+        const image=matched && key && !examples.has(key)?thumbnail(item.canvas):undefined;
+        if(image && key)examples.add(key);
+        // Keep both sides of wide shots in the review. A user can still
+        // examine a frame that was too small or dim for the detector.
+        const review=!matched && reviews++<6?thumbnail(item.canvas,112,244,width):undefined;
+        measurements.push({...p,measurement,matched,image,review});
       }
       const target=portraits[appearances.length];
       if(target?.frame===frame){
