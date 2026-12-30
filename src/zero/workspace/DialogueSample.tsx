@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { dialogueFolder, dialogueMovie, dialogueTitle } from './dialogueDraft.ts';
+import { dialogueEdition, dialogueTitle } from './dialogueDraft.ts';
 
 type Props={
   canRecord:boolean;
@@ -20,6 +20,8 @@ export function DialogueSample({canRecord,visible,busy,paused,confirmReplacement
   const [size]=useState(availableMovie);
   const [series]=useState(()=>typeof document!=='undefined' &&
     document.querySelector('meta[name="zero-dialogue-series"]')?.getAttribute('content')==='2');
+  const [{folder:dialogueFolder,movie:dialogueMovie,updated}]=useState(()=>dialogueEdition(
+    typeof document!=='undefined'?document.querySelector('meta[name="zero-dialogue-edition"]')?.getAttribute('content'):null,series));
   const [confirm,setConfirm]=useState(false);
   const [watch,setWatch]=useState(false);
   const player=useRef<HTMLVideoElement>(null);
@@ -41,7 +43,7 @@ export function DialogueSample({canRecord,visible,busy,paused,confirmReplacement
       {size>0 && !watch && <img src={dialogueFolder+'Vorschau.jpg'} alt="" width="90" height="160"
         className="w-20 shrink-0 rounded-lg border border-white/10" />}
       <div className="min-w-0">
-        <p className="text-[11px] font-semibold tracking-widest uppercase text-sky-200">Dialogprobe · 80 Sekunden</p>
+        <p className="text-[11px] font-semibold tracking-widest uppercase text-sky-200">Dialogprobe · 80 Sekunden{updated?' · Fassung 2':''}</p>
         <h2 className="mt-1 text-xl font-semibold text-white">{dialogueTitle}</h2>
         <p className="mt-1 text-sm leading-relaxed text-slate-200">In Idas letzter Nacht am Hafen findet ein Boot den Weg nach Hause nicht.</p>
       </div>
@@ -54,7 +56,7 @@ export function DialogueSample({canRecord,visible,busy,paused,confirmReplacement
     {size>0 && visible && watch && <div>
       <video ref={player} src={dialogueMovie} poster={dialogueFolder+'Vorschau.jpg'} controls playsInline preload="metadata"
         aria-label={dialogueTitle} className="mx-auto w-[30svh] max-w-full rounded-xl aspect-[9/16] bg-black"/>
-      <a href={dialogueMovie} download="ZERO-Die-letzte-Schicht.mp4"
+      <a href={dialogueMovie} download={updated?'ZERO-Die-letzte-Schicht-Schnitt.mp4':'ZERO-Die-letzte-Schicht.mp4'}
         className="mt-1 flex min-h-[44px] items-center justify-center text-sm text-sky-200 underline">
         MP4 speichern · {(size/1_000_000).toLocaleString('de-DE',{maximumFractionDigits:2})} MB
       </a>

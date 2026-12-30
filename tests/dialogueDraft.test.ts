@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {dialogueDraft,dialogueRole} from '../src/zero/workspace/dialogueDraft.ts';
+import {dialogueDraft,dialogueRole,dialogueEdition,dialogueFolder,dialogueMovie} from '../src/zero/workspace/dialogueDraft.ts';
 import {isDirectorDraftInput,safeDraftForm} from '../src/zero/memory/directorDrafts.ts';
 import {prepareLocalStoryboardTools} from '../src/zero/intelligence/storyboardTool.ts';
 import {harborCallFrame,paintSignalRoom} from '../src/zero/studio/signalRoom.ts';
@@ -13,6 +13,16 @@ import {selectedPiperSpeaker} from '../server/studioPiper.ts';
 import {localRoleLabel} from '../src/zero/memory/localCast.ts';
 
 const cast=[{id:'one',name:'Ida'},{id:'two',name:'Jaro'}];
+test('only the recognised second series edition can change the local gallery and inline film',()=>{
+  const old={folder:dialogueFolder,movie:dialogueMovie,updated:false};
+  for(const meta of [null,undefined,'','//example.org/file','/studio/film','schnitt-2/','2']){
+    assert.deepEqual(dialogueEdition(meta,true),old);
+  }
+  assert.deepEqual(dialogueEdition('schnitt-2',false),old);
+  assert.deepEqual(dialogueEdition('schnitt-2',true),{folder:'/assets/zero-schnitt-301226/',
+    movie:'/assets/zero-schnitt-301226/Die-letzte-Schicht.mp4',updated:true});
+});
+
 const film=buildOfflineFilmDraft({idea:dialogueDraft.idea,genre:dialogueDraft.genre,targetDurationSec:80,
   roleCast:cast,roleDialogue:true,localDialogueStage:true});
 const scenes=prepareLocalStoryboardTools(film.scenes.map((s,i)=>({...s,id:'s'+i,characterIds:s.characterIds??[]})),
