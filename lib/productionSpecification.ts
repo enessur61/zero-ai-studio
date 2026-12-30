@@ -1,6 +1,6 @@
 import { authoredSceneTotal, maskNumberedSceneHeaders } from './authoredScenePlan.ts';
 import { parseDataFilmIdea } from './dataFilm.mjs';
-import { detectFilmStyleIntent, FILM_STYLES, type FilmStyleId } from './filmStyleIntent.ts';
+import { readFilmStyleChoices, FILM_STYLES, type FilmStyleId } from './filmStyleIntent.ts';
 
 export interface ProductionSpecification {
   version: 1;
@@ -9,7 +9,7 @@ export interface ProductionSpecification {
   /** Issued by the Director for a NEW wide production only. Older films
    * requested portrait clips even when the final edit was landscape. */
   clipLayout?: 'wide-v1';
-  language: 'de' | 'en' | 'tr' | 'fr' | 'es';
+  language: 'de' | 'en' | 'tr' | 'fr' | 'es' | 'ja';
   quality: 'high-end';
   qualityExplicit: boolean;
   requestedResolution: '720p' | '1080p' | '2160p' | null;
@@ -18,7 +18,8 @@ export interface ProductionSpecification {
   excludedStyles: FilmStyleId[];
 }
 
-const languages = { de: /deutsch|german/iu, en: /englisch|english/iu, tr: /türkisch|turkish/iu, fr: /französisch|french/iu, es: /spanisch|spanish/iu } as const;
+const languages = { de: /deutsch|german/iu, en: /englisch|english/iu, tr: /türkisch|turkish/iu, fr: /französisch|french/iu, es: /spanisch|spanish/iu,
+  ja: /japanisch|japanese(?![ -]+(?:(?:2d|hand[- ]drawn|traditional|classic)[ -]+)*(?:anime|animation|manga|style|art|cartoon|aesthetics)\b)/iu } as const;
 
 // Keep a contiguous minutes-and-seconds phrase together before classifying it as runtime or a cue.
 const durationPattern = /(?<![\p{L}\p{N}:.,])(?<value>\d+(?:[,.]\d+)?)\s*[- ]?\s*(?:(?<minutes>minuten?|minutes?|min)(?:(?:[ \t]+(?:(?:und|and)[ \t]+)?|[ \t]*-[ \t]*)(?<extraSeconds>\d+(?:[,.]\d+)?)\s*[- ]?\s*(?:sekunden?|seconds?|sec|s))?|sekunden?|seconds?|sec|s)(?![\p{L}\p{N}])/giu;
@@ -135,7 +136,8 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
     throw new Error('Widersprüchliche Ausgabeformate erkannt.');
   }
   if (/\b1\s*:\s*1\b|\b4\s*:\s*5\b|\b21\s*:\s*9\b/iu.test(exportInstructions)) throw new Error('Der Film Director unterstützt derzeit 9:16 und 16:9 als Exportformat.');
-  const explicitLanguages = Object.entries(languages).filter(([, pattern]) => {
+  const explicitLanguages = Object.entries(languages).filter(([id, pattern]) => {
+    if(id==='ja'&&/\b(?:japanisch(?:e|en|er)\s+(?:stimmen?|synchronisation|tonspur|dialoge?|sprachausgabe)|japanese[- ](?:dub|voices?|dialogue|audio))\b/iu.test(instructions))return true;
     const source = pattern.source;
     return new RegExp('(?:\\bauf\\s+|\\bin\\s+|\\bsprache\\s*:\\s*|\\blanguage\\s*:\\s*)(?:' + source + ')\\b', 'iu').test(instructions);
   }).map(([language]) => language as ProductionSpecification['language']);
@@ -149,10 +151,14 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
   const excludes1080 = resolutionOptions[1][1].test(excludedExport);
   if (!resolutions.length && excludes1080 && excludes720) throw new Error('Keine unterstützte Zielauflösung verfügbar.');
   const requestedResolution = resolutions[0]?.[0] ?? (excludes1080 ? '720p' : excludes720 ? '1080p' : null);
-  const qualityExplicit = /\b(?:high[- ]end|professionell(?:e|er|es|en)?|kinoqualität|cinematic quality|premium)\b/iu.test(instructions) || requestedResolution !== null;
-  const styles = detectFilmStyleIntent(instructions).styles;
-  const excludedStyles = detectFilmStyleIntent(instructions.replace(/(?:\bkein(?:e|en|er|es|em)?|\bohne|\bnicht(?:\s+(?:als|im|wie))?|\bnot|\bno|\bwithout)\s*/giu, '')).styles.filter(id => !styles.includes(id));
+  const qualityExplicit = requestsCinematicQuality(instructions) || requestedResolution !== null;
+  const {styles,excludedStyles} = readFilmStyleChoices(instructions);
   return { version: 1, durationSec, aspectRatio: horizontal || excludesVertical ? '16:9' : '9:16', language: explicitLanguages[0] ?? 'de', quality: 'high-end', qualityExplicit, requestedResolution, styles, excludedStyles, styleSource: styles.length ? 'explicit' : 'unspecified' };
+}
+
+export function requestsCinematicQuality(text: string) {
+  const requests = /\b(?:high[- ](?:end|quality)|(?:professionell|hochwertig|kinoreif)(?:e|er|es|en|em)?|kinoqualität|studioqualität|cinematic quality|premium)\b/giu;
+  return [...text.matchAll(requests)].some(m=>!/\b(?:kein\p{L}*|nicht|ohne|no|not|without)\s*$/iu.test(text.slice(Math.max(0,m.index-24),m.index)));
 }
 
 /** Reuse the already authorized director text response: no second inference.

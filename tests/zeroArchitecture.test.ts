@@ -3,6 +3,17 @@ import { test } from 'node:test';
 import { detectLocalFilmIntent, prepareWorkspaceGoal, suggestGoalDestination, GOAL_MAX_LENGTH } from '../src/zero/intelligence/goalRouter.ts';
 import { createKernelTasks, reduceKernelTasks, taskProgress, taskRows } from '../src/zero/kernel/taskRegistry.ts';
 
+test('Japanese anime requests can reach the director without the noun film or series',()=>{
+  for(const [text,where] of [
+    ['Produziere einen hochwertigen eigenen Anime','director'],
+    ['Erstelle hochwertige selbstgemachte japanische Animes','director'],
+    ['Ein japanischer Anime mit zwei Stimmen und Musik','director'],
+    ['Animefolge in 16:9','director'], ['Plakat für meinen japanischen Anime','image'],
+    ['Zeichne eine Figur im Anime-Stil','image'], ['Anime-Soundtrack','music'],
+    ['Kein japanischer Anime','brain'], ['Wie mache ich einen japanischen Anime?','brain'],
+  ] as const)assert.equal(suggestGoalDestination(text),where,text);
+});
+
 test('local goal suggestions cover the five existing studio destinations', () => {
   for (const [text, destination] of [
     ['Erstelle eine Serie mit Musik und Stimmen', 'director'],

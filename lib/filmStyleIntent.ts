@@ -13,7 +13,7 @@ export const FILM_STYLES = [
   { id: 'documentary', pattern: /\b(?:dokumentar(?:film|serie|isch(?:e|er|es|en)?)|documentary|doku(?:film|serie)?)\b/giu, direction: 'Observational documentary composition; mark synthetic reconstructions and do not invent factual evidence or interviews.' },
   { id: 'machinima', pattern: /\bmachinima\b/giu, direction: 'Virtual game-engine cinematic aesthetic; do not claim real-time engine footage without an engine source.' },
   { id: 'experimental', pattern: /\b(?:experimentalfilm|experimentell(?:er|e|es|en)?\s+film|experimental\s+film)\b/giu, direction: 'Intentional unconventional framing, abstract transitions and coherent artistic visual motifs.' },
-  { id: 'anime', pattern: /\b(?:anime|animefilm|animeserie|anime[- ](?:stil|serie|film)|japanisch(?:er|e|es|en)?\s+zeichentrick(?:film|serie)?)\b/giu, direction: 'Expressive anime linework, consistent character design, intentional cel shading and dynamic staging.' },
+  { id: 'anime', pattern: /\b(?:anime(?:s|[- ]?(?:stil|serie[n]?|film[e]?|episode[n]?|folge[n]?|kurzfilm[e]?|staffel[n]?))?|japanisch(?:er|e|es|en|em)?\s+zeichentrick(?:film[e]?|serie[n]?)?)\b/giu, direction: 'Expressive anime linework, consistent character design, intentional cel shading and dynamic staging.' },
   { id: 'cartoon', pattern: /\b(?:zeichentrick(?:film|serie)?|cartoon(?:s|film)?|2d[- ]animation|handgezeichnet(?:er|e|es|en)?\s+animation)\b/giu, direction: 'Consistent stylized silhouettes, clean linework, expressive timing and readable cartoon acting.' },
   { id: '3d-cgi', pattern: /\b(?:3d(?:[- ](?:animation|animiert|film|cgi|serie))?|cgi)\b/giu, direction: '3D CGI aesthetic, coherent perspective, material shading and consistent volume; not an editable 3D asset.' },
   { id: 'live-action', pattern: /\b(?:realfilm|live[- ]action|fotorealistisch(?:er|e|es|en)?|photorealistic|wie\s+(?:ein(?:em|en)?\s+)?echt(?:er|e|es|en|em)?\s+spielfilm)\b/giu, direction: 'Photographic cinematic aesthetic, realistic anatomy, natural movement and plausible lens lighting; synthetic footage.' },
@@ -48,22 +48,32 @@ export function filmStyleDraftPolicy(style: FilmStyleId): DraftStylePolicy {
   return draftStylePolicies[style];
 }
 
-export function detectFilmStyleIntent(prompt: string): FilmStyleIntent {
-  const hits: { id: FilmStyleId; index: number; end: number }[] = [];
-  const consumed: { index: number; end: number }[] = [];
+// Apply negation to a whole requested style including German adjectives.
+// Do not consume a later affirmative instruction or "nicht nur Anime".
+const excludedStyle = /\b(?:kein(?:e|en|er|es|em)?|ohne|nicht(?:\s+(?:als|im|wie))?|not|no|without)\s+(?:(?:ein(?:e|en|er|es|em)?|any|an?|japanisch\p{L}*|japanese|billig\p{L}*|einfach\p{L}*|klassisch\p{L}*|westlich\p{L}*|selbstgemacht\p{L}*|eigen\p{L}*|typisch\p{L}*|hochwertig\p{L}*|professionell\p{L}*|cheap|simple|western)\s+){0,4}$/iu;
+
+export function readFilmStyleChoices(prompt: string) {
+  const hits: { id: FilmStyleId; index: number; excluded: boolean }[] = [];
+  const consumed = new Uint8Array(prompt.length);
   // More specific hybrid terms take precedence over their constituent words.
   for (const style of FILM_STYLES) {
     for (const match of prompt.matchAll(style.pattern)) {
       const index = match.index!;
       const end = index + match[0].length;
-      if (consumed.some(hit => index < hit.end && end > hit.index)) continue;
-      consumed.push({ index, end });
-      const before = prompt.slice(Math.max(0, index - 40), index);
-      if (/(?:\bkein(?:e|en|er|es|em)?|\bohne|\bnicht(?:\s+(?:als|im|wie))?|\bnot|\bno|\bwithout)\s*$/iu.test(before)) continue;
-      hits.push({ id: style.id, index, end });
+      if (consumed.subarray(index, end).includes(1)) continue;
+      consumed.fill(1, index, end);
+      const before = prompt.slice(Math.max(0, index - 112), index);
+      hits.push({ id: style.id, index, excluded: excludedStyle.test(before) });
     }
   }
-  const styles = [...new Set(hits.sort((a, b) => a.index - b.index).map(hit => hit.id))];
+  hits.sort((a, b) => a.index - b.index);
+  const styles = [...new Set(hits.filter(h=>!h.excluded).map(h=>h.id))];
+  const excludedStyles = [...new Set(hits.filter(h=>h.excluded && !styles.includes(h.id)).map(h=>h.id))];
+  return {styles,excludedStyles};
+}
+
+export function detectFilmStyleIntent(prompt: string): FilmStyleIntent {
+  const {styles} = readFilmStyleChoices(prompt);
   const direction = styles.map(id => FILM_STYLES.find(style => style.id === id)!.direction).join(' ');
   return { version: 1, styles, direction };
 }

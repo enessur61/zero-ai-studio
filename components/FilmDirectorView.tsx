@@ -26,6 +26,8 @@ import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedTho
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { safeDraftForm, type DirectorDraftInput } from '../src/zero/memory/directorDrafts.ts';
 import { DialogueSample } from '../src/zero/workspace/DialogueSample.tsx';
+import { AnimeBrief, craneDraft, FilmDirectionPanel, readDirection } from '../src/zero/workspace/FilmDirectionPanel.tsx';
+import { directorClipRequirement } from '../src/zero/compiler/cinematicShots.ts';
 import { dialogueDraft, dialogueRole } from '../src/zero/workspace/dialogueDraft.ts';
 import { DirectorDraftPanel } from '../src/zero/workspace/DirectorDraftPanel.tsx';
 import { CompactMp4Panel } from '../src/zero/workspace/CompactMp4Panel.tsx';
@@ -916,6 +918,24 @@ export function FilmDirectorView({
   const manualFilmInput = { idea, genre, targetDurationSec, characterId, offlineOnly, generateImages, fullClipMode,
     sendClipReferences, sendAudioReferences, allowOwnServerCpuMp4, mixProjectMusic, voiceMode, autoVoice,
     roleDialogue, localCast, autoCloudCastConsent, selectedSeriesId };
+  const direction=useMemo(()=>durationEdit===null ? readDirection(idea,targetDurationSec) : {plan:undefined,issue:undefined},
+    [idea,targetDurationSec,durationEdit]);
+  function showIdea(write=false) {
+    window.requestAnimationFrame(()=>{
+      const box=document.getElementById(fieldId+'-idea') as HTMLTextAreaElement|null;
+      if(write){
+        box?.focus?.({preventScroll:true});
+        if(box?.value===defaultIdea)box.select();
+      }
+      box?.scrollIntoView?.({block:'start'});
+    });
+  }
+  function loadAnime(){
+    if(activePause || !openManualDraft(craneDraft))return false;
+    setOpenedProjectNotice('Anime-Entwurf geöffnet. Ändere die Handlung in der Filmidee und prüfe unten die Einstellungen.');
+    showIdea();
+    return true;
+  }
 
   const manualDraft: DirectorDraftInput = {
     idea, genre, durationSec:targetDurationSec, characterId, seriesId:selectedSeriesId,
@@ -1001,6 +1021,16 @@ export function FilmDirectorView({
     let selectedSeriesId = input.selectedSeriesId;
     if (savingRoleTakeRef.current || savingGeminiVoice || (!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
     const example = Boolean(previewVersion && workspace?.idea === DATA_FILM_EXAMPLE);
+    if(!resumeProjectId && !finishMode && !fullClipMode && !isDataFilmIdea(idea)){
+      try{
+        const requirement=directorClipRequirement(idea,resolveProductionSpecification(idea,targetDurationSec));
+        if(requirement){
+          setError(requirement);
+          if(!workspace)showIdea();
+          return;
+        }
+      }catch(e){setError(e instanceof Error?e.message:'Filmidee prüfen.');return;}
+    }
     revealExample.current = example;
     setExampleStarted(example);
     setWatchExample(false);
@@ -2610,22 +2640,28 @@ export function FilmDirectorView({
   }, [directing, exampleReady, visible]);
 
   return (
-    <div className="space-y-6 [color-scheme:dark]">
+    <div className="flex min-w-0 flex-col gap-6 [color-scheme:dark]">
       <div>
         <h1 className="text-2xl font-semibold text-white">ZERO FILM DIRECTOR</h1>
         <p className="text-xs text-slate-400 mt-1">
-          {previewVersion ? 'Erstelle einen Film mit eigenen Testdaten. Lass Safari während des Exports im Vordergrund.' :
+          {previewVersion ? 'Entwickle deine Geschichte und plane die Einstellungen. Die technischen Testfilme findest du weiter unten.' :
             'Autonome Episode: Drehbuch, Szenen, deutscher Piper-Sprecher (falls verfügbar), Schnitt und Hochkant-Export · Standard 80 Sekunden · maximal 20 Minuten'}
         </p>
       </div>
 
-      {previewVersion && <DialogueSample canRecord={privateVoice} visible={visible}
+      {previewVersion && <AnimeBrief busy={Boolean(directing || activePause || savingRoleTake || savingGeminiVoice || videoShareInProgress)}
+        confirm={Boolean((idea.trim() && idea!==defaultIdea && idea!==craneDraft.idea) || selectedSeriesId || characterId || durationEdit!==null ||
+          targetDurationSec!==80 || piperRole || localCast || (genre!=='Neo-Noir Mystery Thriller' && genre!==craneDraft.genre))}
+        onLoad={loadAnime} onWrite={()=>showIdea(true)}/>}
+      {previewVersion && <div className="order-last min-w-0 space-y-4">
+        <h2 className="text-lg font-semibold text-slate-200">Technische Tests für Schnitt, Ton und Untertitel</h2>
+        <p className="text-sm text-slate-400">Diese Beispiele prüfen die Ausgabe auf deinem Gerät. Sie zeigen keine fertige Anime-Produktion.</p>
+        <DialogueSample canRecord={privateVoice} visible={visible}
         busy={directing || savingRoleTake || savingGeminiVoice || videoShareInProgress} paused={Boolean(activePause)}
         confirmReplacement={Boolean((idea.trim() && idea!==defaultIdea && idea!==dialogueDraft.idea) ||
           selectedSeriesId || durationEdit!==null || targetDurationSec!==80 || (piperRole && piperRole!==dialogueRole) ||
           (genre!=='Neo-Noir Mystery Thriller' && genre!==dialogueDraft.genre))}
-        onLoad={loadDialogueSample}/>}
-      {previewVersion && (
+        onLoad={loadDialogueSample}/>
         <section aria-label="Lokaler Testfilm" className="space-y-3 rounded-2xl border border-emerald-300/25 bg-emerald-400/5 p-4">
           <div className="flex items-center gap-2 text-emerald-200">
             <Clapperboard size={18} aria-hidden="true" />
@@ -2671,14 +2707,14 @@ export function FilmDirectorView({
             </div>
           )}
         </section>
-      )}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      </div>}
+      <div className="grid min-w-0 grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Director Brief */}
         <form
           onSubmit={handleCreateFilm}
           className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4 h-fit"
         >
-          <div><h2 className="text-base font-semibold text-white">Film erstellen</h2><p className="mt-1 text-xs text-slate-400">Filmidee eingeben · Dauer wählen · MP4 produzieren</p></div>
+          <div><h2 className="text-base font-semibold text-white">Film erstellen</h2><p className="mt-1 text-xs text-slate-400">Beschreibe Handlung, Stil und Dauer. Für eigene Einstellungen beginne jede Zeile mit „Szene 1“, „Szene 2“ und einem Doppelpunkt.</p></div>
           <DirectorDraftPanel current={manualDraft} invalidDuration={durationEdit !== null}
             disabled={directing || savingRoleTake || savingGeminiVoice || videoShareInProgress} onOpen={openManualDraft}/>
           {openedProjectNotice && <p role="status" className="rounded-lg border border-sky-400/20 p-2 text-xs text-sky-200">{openedProjectNotice}</p>}
@@ -2687,11 +2723,14 @@ export function FilmDirectorView({
             <label className="text-xs text-slate-400 block mb-1.5" htmlFor={fieldId + '-idea'}>Filmidee / Prämisse</label>
             <textarea
               id={fieldId + '-idea'}
-              rows={3}
+              rows={direction.plan?.shots.length?6:3}
               value={idea}
-              onChange={(e) => setIdea(e.target.value)}
-              className="zero-field w-full p-3"
+              onChange={(e) => { setIdea(e.target.value); if(error?.includes('kein Ersatzfilm'))setError(null); }}
+              className="zero-field w-full scroll-mt-24 p-3 text-base"
             />
+            {direction.plan&&<div className="mt-3"><FilmDirectionPanel key={direction.plan.text.slice(0,128)}
+              plan={direction.plan} preview={Boolean(previewVersion)} local={!fullClipMode}/></div>}
+            {direction.issue&&<p className="mt-2 text-xs text-amber-100">{direction.issue}</p>}
             {plannedBrief && plannedBrief.seriesId===selectedSeriesId && (
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-sky-400/[0.07] px-3 py-2 text-xs text-sky-100">
                 <div className="min-w-0 flex-1 basis-36">
@@ -3070,6 +3109,10 @@ export function FilmDirectorView({
                 Neue Episode starten
               </button>
             </div>
+          ) : !fullClipMode && direction.plan?.needsClips ? (
+            <button type="button" className="min-h-12 w-full rounded-xl border border-[#ffc2a6]/40 px-4 text-sm text-[#ffc2a6]" onClick={()=>showIdea()}>
+              {previewVersion?direction.plan.spec.styles.includes('anime')?'Zur Anime-Regie':'Zum Regieplan':'Regie prüfen · KI-Szenen erforderlich'}
+            </button>
           ) : (
             <button
               type="submit"

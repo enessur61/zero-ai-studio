@@ -1,3 +1,4 @@
+import { readFilmStyleChoices } from '../../../lib/filmStyleIntent.ts';
 /** Local intent suggestion. It never grants access to models or starts a job. */
 export type GoalDestination = 'director' | 'image' | 'audio' | 'music' | 'brain' | 'automation';
 export const GOAL_MAX_LENGTH = 30000;
@@ -14,7 +15,7 @@ const storyboardWord = String.raw`storyboard(?:[- ]?(?:film|schnitt))?`;
 const localStoryboard = new RegExp(String.raw`\b(?:(?:lokal\p{L}*|offline)[ -]+${storyboardWord}|${storyboardWord}\s+(?:rein\s+)?(?:lokal|offline))\b`, 'giu');
 const storyboard = new RegExp(String.raw`\b${storyboardWord}\b`, 'giu');
 const localOnly = /\b(?:(?:nur|ausschließlich|rein)\s+(?:lokal|offline)|(?:ohne|kein\p{L}*)\s+(?:externe\p{L}*\s+(?:KI|Modelle|Dienste)|Cloud(?:[- ](?:KI|Dienste|Modelle))?)|(?:only|strictly|exclusively)\s+(?:local(?:ly)?|offline)|(?:local(?:ly)?|offline)[ -]only|(?:without|no)\s+(?:any\s+)?(?:cloud(?:[- ](?:AI|services?|models?))?|external\s+(?:AI|models?|services?)))\b/iu;
-const filmInstructionExclusion = /\b(?:ohne|kein\p{L}*|nicht|without|no|not)\s+(?:(?:ein\p{L}*|echt\p{L}*|lokal\p{L}*|offline|any|real|a|an)\s+){0,2}$/iu;
+const filmInstructionExclusion = /\b(?:ohne|kein\p{L}*|nicht|without|no|not)\s+(?:(?:so|nur|bloß|ein\p{L}*|echt\p{L}*|lokal\p{L}*|offline|billig\p{L}*|einfach\p{L}*|günstig\p{L}*|schlecht\p{L}*|rein\p{L}*|any|real|a|an|cheap|simple|just)\s+){0,5}$/iu;
 
 /** Match explicit wording unless the immediately preceding phrase excludes it. */
 export function hasPositiveFilmInstruction(text: string, wording: RegExp): boolean {
@@ -72,6 +73,13 @@ export function suggestGoalDestination(text: string): GoalDestination {
     return 'director';
   }
   const matches = mediaTargets(value);
+  // An anime is a film request in its own right. An anime portrait,
+  // poster, voice or soundtrack still belongs to the requested asset.
+  if (/\banime/u.test(value) && readFilmStyleChoices(value).styles.includes('anime')) {
+    if (!matches.length && /\b(?:zeichnet?|male|draw|sketch|zeichnung|charakterdesign)\b/u.test(value)) return 'image';
+    const withAssets = /\banime(?:s|serie[n]?|film[e]?|episode[n]?|folge[n]?|staffel[n]?|kurzfilm[e]?)?\s+(?:mit|with)\b/u.exec(value);
+    if (!matches.length || (withAssets && !mediaTargets(value.slice(0,withAssets.index)).length)) return 'director';
+  }
   return matches.length === 1 ? matches[0] : 'brain';
 }
 export function prepareWorkspaceGoal(text: string, destination: GoalDestination | 'auto'): { text: string; destination: GoalDestination } | null {

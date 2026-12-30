@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { authoredSpeakerKey, isProductionControlLine, readAuthoredDialogue, readNumberedFilmScenes, resolveAuthoredSceneTimings, assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
 import type { CharacterProfile } from '../src/types/zero.ts';
 import type { OfflineFilmDraft } from './offlineFilmDraft.ts';
+import { readShotDesign } from '../src/zero/compiler/shotDesign.ts';
 
 function createFilmRole(speaker: string, title: string, context: string, voiceName: CharacterProfile['voiceName'],
   input: {makeId?: () => string; now?: string}): CharacterProfile {
@@ -38,6 +39,53 @@ export function resolveLocalFilmRoles(idea: string, characters: readonly Charact
     }
   }
   return { members, added };
+}
+
+/** A deliberately authored sheet with any sequence of silent shots and
+ * named lines. Only users asking for automatic casting may add a new actor.
+ * The drawing directions and words are kept in separate fields throughout. */
+export function compileDesignedShots(input:{
+  idea:string; durationSec:number; cast:readonly CharacterProfile[];
+  roleDialogue:boolean; allowNewCast:boolean; now?:string; makeId?:()=>string;
+}){
+  const headings=readNumberedFilmScenes(input.idea);
+  if(!headings.length)return;
+  const sheet=readShotDesign(input.idea,headings);
+  if(!sheet)return;
+  const {title,context,location,shots}=sheet;
+  if(shots.some(s=>s.line)&&!input.roleDialogue)throw Error('Das Drehbuch enthält Dialog. Bitte mit zugeordneten Rollenstimmen planen oder die wörtliche Rede entfernen.');
+  const timings=resolveAuthoredSceneTimings(input.idea,input.durationSec,10)!;
+  const roleIds=new Map<string,string>();
+  const added:CharacterProfile[]=[];
+  const voices=['Kore','Charon','Zephyr','Fenrir','Puck'] as const;
+  for(const {cast} of shots)for(const {key,name,description} of cast){
+    if(roleIds.has(key))continue;
+    const matches=input.cast.filter(profile=>authoredSpeakerKey(profile.name)===key);
+    if(matches.length>1)throw Error('Die Figur „'+name+'“ ist mehrfach vorhanden. Bitte die Zuordnung klären.');
+    let profile=matches[0];
+    if(!profile){
+      if(!input.allowNewCast)throw Error('Für „'+name+'“ ist noch keine Figur ausgewählt. Bitte die Besetzung prüfen.');
+      profile=createFilmRole(name,title,description,voices[roleIds.size%voices.length],input);
+      if(input.cast.some(p=>p.id===profile.id)||added.some(p=>p.id===profile.id))throw Error('Figuren-ID nicht eindeutig.');
+      profile.appearance=description;
+      profile.consistencyPrompt=name+' — '+description;
+      added.push(profile);
+    }
+    if([...roleIds.values()].includes(profile.id))throw Error('Mehrere Figuren haben dieselbe ID.');
+    roleIds.set(key,profile.id);
+  }
+  const scenes=shots.map(({action,designs,line,speaker,cast,camera,time},i)=>{
+    const visuals=[action,location,time==='Wie vorgegeben'?'':time+'.',designs].filter(Boolean).join(' ');
+    const words=line?.text??'';
+    const speaking=speaker&&line?[{speakerId:roleIds.get(speaker.key)!,text:words}]:undefined;
+    return {title:'Einstellung '+(i+1),location:location||'Wie vorgegeben',timeOfDay:time,durationSec:timings[i],
+      cameraMovement:camera,narrationText:'',dialogueText:words,subtitleText:words,characterIds:cast.map(a=>roleIds.get(a.key)!),
+      ...(speaking&&{speechTurns:speaking}),soundCue:'',imagePrompt:visuals,videoPrompt:visuals};
+  });
+  assertAuthoredFilmPlan(input.idea,scenes,input.durationSec,10,roleIds);
+  const draft:OfflineFilmDraft={title,logline:context||title,concept:sheet.entries.map(e=>e.name+' — '+e.description).join('\n'),
+    story:shots.map(s=>s.action).join('\n'),screenplay:headings.map(h=>h.body).join('\n\n'),scenes};
+  return {draft,added,roleIds};
 }
 
 /** Compile explicit, attributed shot/quote pairs without a text inference.

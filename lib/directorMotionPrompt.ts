@@ -71,7 +71,19 @@ export function buildDirectorModelPrompt(
     ? buildCastReference(LTX_PROMPT_MAX_CHARS - required.length - 1, referenceCharacterNames, referenceCharacterTraits)
     : undefined;
   const reference = [baseReference, castReference?.text].filter(Boolean).join(' ');
-  const full = [reference, motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim();
+  // The new hand-authored anime sheets repeat the same drawing, cast and
+  // location in the still and the motion. One copy leaves room for acting
+  // cues. A different or reordered still keeps its original prompt intact.
+  const marker='Original Japanese 2D anime.';
+  let cursor=0;
+  const repeated=motion.includes(marker) && scene.imagePrompt.includes(marker) &&
+    scene.imagePrompt.split(/(?<=[.!?])\s+/u).every(sentence=>{
+      const start=motion.indexOf(sentence,cursor);
+      if(start<0)return false;
+      cursor=start+sentence.length;
+      return true;
+    });
+  const full = [reference, motion, !repeated && scene.imagePrompt, !(repeated && motion.includes(scene.location)) && scene.location].filter(Boolean).join('. ').trim();
   const warnings = [];
   if (castReference?.shortened) warnings.push('Zusätzliche Figurenmerkmale oder Beschriftungen der Bildreferenz wurden wegen des LTX-Promptlimits gekürzt. Bewegungsanweisung bleibt vollständig.');
   if (full.length > LTX_PROMPT_MAX_CHARS) warnings.push('Zusätzliche Bild-/Ortsbeschreibung wurde wegen des LTX-Promptlimits gekürzt. Bewegungsanweisung bleibt vollständig.');

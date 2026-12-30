@@ -18,7 +18,7 @@ import { isModelJob, presentModelJob, removeDeletedProjectModelMedia } from './s
 import { activeSeriesForProject, ownsSeries } from './server/continuityOwnership.ts';
 import { ownedCharacters } from './lib/characterOwnership.ts';
 import { assertAuthoredFilmPlan, resolveAuthoredSceneTimings } from './lib/authoredScenePlan.ts';
-import { compileAuthoredDialogueDraft, resolveLocalFilmRoles } from './server/authoredFilmDraft.ts';
+import { compileAuthoredDialogueDraft, compileDesignedShots, resolveLocalFilmRoles } from './server/authoredFilmDraft.ts';
 import { applyVoiceCheckpoint, applySnapshotBackedVoiceCheckpoint } from './lib/voiceCheckpoint.ts';
 import { classifyZeroTextTask } from './lib/intelligentModelRouter.ts';
 import 'dotenv/config';
@@ -37,6 +37,7 @@ import { planSeriesProductionCast } from './server/directorContinuityMemory.ts';
 import { createFilmTextSession, type FilmTextAttempt } from './server/filmDirectorExecution.ts';
 import { FILM_STYLES, applyFilmStyle, filmStyleDraftPolicy, resolveDraftSceneFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
 import { resolveProductionSpecification, resolveModelProductionStyles, assertSupportedProductionSpecification } from './lib/productionSpecification.ts';
+import { directorClipRequirement, directAnimeShot } from './src/zero/compiler/cinematicShots.ts';
 import { filterConfiguredMediaModels, filterFilmTextModels } from './server/filmProviderReadiness.ts';
 import { checkProjectVideoDuration, rejectProjectVideo } from './server/projectVideoDuration.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
@@ -2995,6 +2996,8 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     assertSupportedProductionSpecification(specification);
     const targetDurationSec = specification.durationSec;
     const fullClipMode = req.body?.fullClipMode === true;
+    const requirement=!fullClipMode && directorClipRequirement(idea,specification);
+    if (requirement) return res.status(400).json({error:requirement});
     if (fullClipMode && specification.aspectRatio === '16:9') specification.clipLayout = 'wide-v1';
     const directorVoice = req.body?.directorVoice;
     const localRoles = req.body?.localCast === true;
@@ -3056,9 +3059,12 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const localRoster = localRoles ? resolveLocalFilmRoles(idea, visibleCast, req.body?.automaticCharacter === true) : undefined;
     const cast = [...(localRoster?.members.length ? localRoster.members : seriesCast?.cast ?? visibleCast.filter(item => item.id !== char?.id).slice(0, 15))];
     if (char && !seriesCast && !cast.some(actor => actor.id === char.id)) cast.unshift(char);
-    const authored = (fullClipMode && roleDialogue && !offlineOnly && !series) || (localRoles && !localRoster?.members.length)
+    const designed=fullClipMode && !series && authoredTimings && specification.styles.length===1
+      ? compileDesignedShots({idea,durationSec:targetDurationSec,cast,roleDialogue,
+          allowNewCast:req.body?.automaticCharacter===true&&!characterId}) : undefined;
+    const authored = designed ?? (((fullClipMode && roleDialogue && !offlineOnly && !series) || (localRoles && !localRoster?.members.length))
       ? compileAuthoredDialogueDraft({ idea, durationSec: targetDurationSec, fullClipMode, cast: localRoles ? visibleCast : cast,
-          allowNewCast: req.body?.automaticCharacter === true && !characterId }) : undefined;
+          allowNewCast: req.body?.automaticCharacter === true && !characterId }) : undefined);
     const addedCharacters = authored?.added ?? localRoster?.added ?? [];
     if (authored && localRoles) {
       const keys = new Set(authored.roleIds.values());
@@ -3077,6 +3083,12 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     };
     const styleGuidance = filmStyle.styles.map(style => {
       const policy = filmStyleDraftPolicy(style);
+      if (fullClipMode && style==='anime') return [
+        'Japanischer Anime mit eigenständigen Figuren. Halte Körperproportionen, Haarform, Kleidung und Farbflächen über Schnitte hinweg fest.',
+        'Trenne gemalte Hintergründe und gezeichnete Figuren im Licht derselben Szene. Beschreibe im Videoprompt Ausgangspose, Bewegung und Endpose.',
+        'Nutze Blickachsen und Reaktionsbilder im Dialog, Ausholen und Bodenkontakt bei Action. Keine fremden Figuren oder Studio-Vorlagen.',
+        'Respektiere den gewünschten Bildausschnitt und ausdrücklich ruhige Einstellungen.',
+      ].join(' ');
       return `${style}: ${policy.blocking} Kamera falls passend: ${policy.camera}. Sprachregie: ${policy.narration}`;
     }).join('\n');
     const localDialogueStage = localRoles && specification.styleSource === 'unspecified' && !specification.styles.length &&
@@ -3200,6 +3212,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       roleSynthesisDirection(version, turn.performance, turn.speakerId === 'narrator' ? narratorDirectionForLine(sceneGenre, scene, turn.text) : actorDirectionForLine(scene, turn.text));
     const reusedRoleAssets = new Map<string, ProjectAsset>();
     let reusedRoleBytes = 0;
+    const limitedShots:number[]=[];
     let mappedScenes: FilmScene[] = normalizedDirectorScenes.map((s, idx) => {
       const speechTurns = directorSpeech[idx]?.map(({ speakerId, text, performance }) => {
         const geminiVoice = castPlan?.voices.get(speakerId);
@@ -3241,7 +3254,13 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       const styleDefaults = shotStyle ? filmStyleDraftPolicy(shotStyle) : undefined;
       const cameraMovement = resolveFilmCameraMovement(s.cameraMovement, idx, styleDefaults?.camera);
       const styled = applyFilmStyle({ imagePrompt: s.imagePrompt, videoPrompt: s.videoPrompt }, filmStyle, modelShotStyle);
-      const videoPrompt = fullClipMode ? applyDirectorCameraDirection(styled.videoPrompt, cameraMovement) : styled.videoPrompt;
+      const characterIds=resolveDirectorShotCast(s.characterIds, char?.id, (speechTurns ?? []).map(turn => turn.speakerId), allowedSpeakers);
+      const cameraShot=fullClipMode ? {...styled,videoPrompt:applyDirectorCameraDirection(styled.videoPrompt, cameraMovement)} : styled;
+      const {scene:directed,limited}=directAnimeShot(cameraShot,fullClipMode?shotStyle:undefined,specification.aspectRatio,{
+        cast:characterIds.length>0, time:s.timeOfDay,
+        dialogue:speechTurns?.some(turn=>characterIds.includes(turn.speakerId))??Boolean(s.dialogueText?.trim() && characterIds.length),
+      });
+      if(limited)limitedShots.push(idx+1);
       return {
         id: `scene-${Date.now()}-${idx + 1}`,
         index: idx + 1,
@@ -3250,14 +3269,13 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
         timeOfDay: s.timeOfDay,
         durationSec: s.durationSec,
         cameraMovement,
-        characterIds: resolveDirectorShotCast(s.characterIds, char?.id, (speechTurns ?? []).map(turn => turn.speakerId), allowedSpeakers),
+        characterIds,
         narrationText: s.narrationText,
         dialogueText: s.dialogueText ?? '',
         ...(speechTurns && { speechTurns }),
         subtitleText: sceneSpeechText(speech) || s.subtitleText,
         soundCue: s.soundCue,
-        ...styled,
-        videoPrompt,
+        ...directed,
         status: 'Entwurf',
       };
     });
@@ -3267,6 +3285,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     assertAuthoredFilmPlan(idea, mappedScenes, targetDurationSec, fullClipMode ? 10 : 1200, authored?.roleIds);
 
     const imageGenerationWarnings: string[] = [];
+    if(limitedShots.length)imageGenerationWarnings.push('Für Szene ' + limitedShots.join(', ') + ' war die zusätzliche Anime-Regie zu lang. Die ursprüngliche Szenenbeschreibung bleibt vollständig.');
     if (castPlan?.shared.length) imageGenerationWarnings.push('Gemini-Rollenstimmen: Der verfügbare Stimmenkatalog oder die gespeicherten Rollenbindungen erlauben keine vollständig unterschiedlichen Stimmen für diese Besetzung. Gemeinsame Stimmen: ' + castPlan.shared.map(ids => ids.map(directorRoleLabel).join(' / ')).join('; ') + '.');
     if (qwenPlan?.shared.length) imageGenerationWarnings.push('Qwen-Rollenstimmen: Zwei verfügbare Modellstimmen; gemeinsame Stimmen: ' + qwenPlan.shared.map(ids => ids.map(directorRoleLabel).join(' / ')).join('; ') + '.');
     if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);

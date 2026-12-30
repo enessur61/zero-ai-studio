@@ -90,6 +90,14 @@ test('resolution and quality intent are explicit and persisted', () => {
   assert.throws(() => assertSupportedProductionSpecification(spec), /4K/);
 });
 test('foreign languages are recognized but not silently produced in German', () => {
+  for(const prompt of ['Anime auf Japanisch','Sprache: Japanisch','Anime in Japanese','Anime mit japanischen Stimmen','Anime with Japanese dialogue']){
+    const film=resolve(prompt);
+    assert.equal(film.language,'ja');
+    assert.throws(()=>assertSupportedProductionSpecification(film),/nur Deutsch/);
+  }
+  for(const prompt of ['Japanese anime in 16:9','In Japanese anime style','Ein Film in japanischer Zeichentrickästhetik','Er sagt: „Auf Japanisch.“']){
+    assert.equal(resolve(prompt).language,'de');
+  }
   for (const [prompt, language] of [['auf Englisch', 'en'], ['auf Türkisch', 'tr'], ['in French', 'fr'], ['Sprache: Spanisch', 'es']]) {
     const spec = resolve(prompt);
     assert.equal(spec.language, language);
@@ -136,6 +144,19 @@ test('thriller narration gain remains isolated from character dialogue', () => {
   assert.equal(narratorDirectionForScene('Thriller', scene), 'urgent');
   assert.equal(narratorSceneGain('Thriller', { ...scene, dialogueText: 'Hallo' }), 1);
   assert.equal(narratorSceneGain('Thriller', { ...scene, title: 'Flüstern', narrationText: 'Leise.' }), 0.76);
+});
+
+test('Japanese is an art direction, not a change of speech language or a fallback to cheap 3D',()=>{
+  const spec=resolve('Hochwertige eigene japanische Animes auf Deutsch, keine billige 3D-Animation.');
+  assert.deepEqual(spec.styles,['anime']);
+  assert.deepEqual(spec.excludedStyles,['3d-cgi']);
+  assert.equal(spec.qualityExplicit,true);
+  assert.equal(spec.language,'de');
+  const other=resolve('Die Figur sagt „Hochwertige Animes“. Kein japanischer Anime.');
+  assert.equal(other.qualityExplicit,false);
+  assert.deepEqual(other.styles,[]);
+  assert.deepEqual(other.excludedStyles,['anime']);
+  assert.deepEqual(resolveModelProductionStyles(other,['anime']),other);
 });
 
 test('episode numbering, story countdowns and shot limits do not change film runtime', () => {

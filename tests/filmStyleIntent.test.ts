@@ -12,6 +12,16 @@ const cases = [
 for (const [prompt, id] of cases) test(prompt, () => assert.deepEqual(detectFilmStyleIntent('Erstelle einen ' + prompt).styles, [id]));
 test('all 15 profiles are unique', () => assert.equal(new Set(FILM_STYLES.map(style => style.id)).size, 15));
 test('mixed styles preserve requested order', () => assert.deepEqual(detectFilmStyleIntent('Anime, später Realfilm').styles, ['anime', 'live-action']));
+test('Japanese anime inflections remain separate from rejected cartoon and 3D styles',()=>{
+  for(const prompt of [
+    'Hochwertige selbstgemachte japanische Animes', 'Animefilme', 'Anime-Staffeln', 'Animeserien',
+    'Japanische Zeichentrickfilme','Ein eigener Anime, ohne billige 3D-Animation',
+    'Kein westlicher Cartoon, sondern ein japanischer Anime',
+  ])assert.deepEqual(detectFilmStyleIntent(prompt).styles,['anime'],prompt);
+  assert.deepEqual(detectFilmStyleIntent('Keine hochwertigen japanischen Animes, nur Realfilm').styles,['live-action']);
+  assert.deepEqual(detectFilmStyleIntent('Nicht nur Anime, auch Claymation').styles,['anime','claymation']);
+  assert.deepEqual(detectFilmStyleIntent('Animeshop und Animetour').styles,[]);
+});
 test('simple negation and unspecified styles', () => {
   assert.deepEqual(detectFilmStyleIntent('Kein Anime, sondern Realfilm').styles, ['live-action']);
   assert.deepEqual(detectFilmStyleIntent('Eine Geschichte über einen Detektiv').styles, []);
