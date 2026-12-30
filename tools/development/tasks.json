@@ -324,7 +324,11 @@
         "tests/v21CreativeKeyframes.test.ts",
         "docs/zero-v21-creative-keyframes.md",
         "lib/productionMedia.ts",
-        "tests/productionMedia.test.ts"
+        "tests/productionMedia.test.ts",
+        "src/zero/studio/speechSpectrum.ts",
+        "src/zero/studio/speechWeights.ts",
+        "tests/speechSpectrum.test.ts",
+        "docs/development/zero-speech-rig.md"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -404,7 +408,8 @@
         "tests/directorSpeechShot.test.mjs",
         "tests/v21MediaFusion.test.ts",
         "tests/v21CreativeKeyframes.test.ts",
-        "tests/productionMedia.test.ts"
+        "tests/productionMedia.test.ts",
+        "tests/speechSpectrum.test.ts"
       ]
     },
     {
@@ -1017,7 +1022,10 @@
         "tests/developmentQualification.test.mjs",
         "tests/developmentSourceTransfer.test.mjs",
         "tests/developmentIntegration.test.mjs",
-        "tools/development/turbo.test.mjs"
+        "tools/development/turbo.test.mjs",
+        "tools/development/speech/vowels.mjs",
+        "tools/development/speech/learn.py",
+        "tools/development/speech/validate.mjs"
       ],
       "tests": [
         "tests/developmentReplay.test.mjs",

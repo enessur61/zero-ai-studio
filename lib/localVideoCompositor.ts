@@ -10,6 +10,9 @@ import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, smo
 import { planSceneEdit } from './filmStyleIntent.ts';
 import { hasDataFrameEncoder, hasSpokenFrameEncoder } from '../src/zero/evolution/exportReadiness.ts';
 import { dialogueShots, dialogueShotAt, type DialogueShot } from '../src/zero/studio/dialogueCamera.ts';
+import { articulateMouth, speechCues, type MouthCue } from '../src/zero/studio/speechSpectrum.ts';
+import { matchesLocalRoleTake } from '../src/zero/memory/localCast.ts';
+import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { encodeGraphicFrames, isExactSilentDataFilm, isSpokenStoryboard, prepareSpokenFrames } from '../src/zero/studio/dataFilmFrames.ts';
 import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
 import { castCaptionWindows } from './castCaptionWindows.mjs';
@@ -60,6 +63,8 @@ export interface VideoRenderOptions {
   dataFilmSource?: string;
   /** Only the local Director can opt into bounded, clock-independent narration. */
   spokenStoryboard?: boolean;
+  /** Existing, role-bound source takes of this Director project only. */
+  localRoleAssets?: readonly import('../src/types/zero.ts').ProjectAsset[];
   aspectRatio: '16:9' | '9:16';
   requestedResolution?: '720p' | '1080p';
   burnSubtitles: boolean;
@@ -622,15 +627,17 @@ export async function renderTimelineVideo(
     timing?:{durationSec:number;playbackRate:number;sourceOffsetSec?:number};
     ids?:string[];directions?:Array<NarratorDirection|undefined>;
     visemes?:Array<DialogueVisemeTrack|undefined>;articulation?:Float32Array;
+    cues?: (MouthCue | undefined)[];
   }>();
   const ensembleVoiceAt = (index:number,frame:number):EnsembleVoice|undefined => {
     const voice=ensembleMouthByScene.get(index);
     if(voice?.timeline&&voice.timing&&voice.ids){const active=castFrameVoice(voice.timeline,voice.timing,voice.frames,frame,fps,voice.ids);
       const shot=dialogueShotAt(shotsByScene.get(index),frame);
       if (!active) return shot ? {speakerId:'',amplitude:0,shot} : undefined;
+      const estimate = dialogueVisemeAt(voice.visemes?.[active.turnIndex],
+        voice.articulation?.[frame]??active.turnProgress,active.amplitude);
       return {...active,shot,direction:voice.directions?.[active.turnIndex],
-        mouthShape:dialogueVisemeAt(voice.visemes?.[active.turnIndex],
-          voice.articulation?.[frame]??active.turnProgress,active.amplitude)};
+        mouthShape:articulateMouth(voice.cues?.[frame],active.amplitude,estimate)};
     }
     return voice?.speakerId?{speakerId:voice.speakerId,amplitude:mouthAtFrame(voice.frames,frame)}:undefined;
   };
@@ -817,7 +824,16 @@ export async function renderTimelineVideo(
                     shotsByScene.set(sceneIndex,dialogueShots(castTimeline,sc.characterIds??[],voiceTiming.durationSec,verifiedCast));
                   }
                   const visemes=sc.speechTurns?.map(turn=>compileDialogueVisemes(turn.text));
+                  const localAssets = options.spokenStoryboard && !sc.videoUrl && !sc.imageUrl &&
+                    !options.requireFullSceneClips && !options.requireSceneStills ? options.localRoleAssets : undefined;
+                  const eligible = localAssets && sc.speechTurns?.map(turn => {
+                    if (turn.speakerId === 'narrator' || !turn.audioAssetId) return false;
+                    const take = resolveLinkedRoleTake(localAssets,turn);
+                    return Boolean(take && matchesLocalRoleTake(take,turn));
+                  });
+                  const cues = roleTrack && eligible ? speechCues(fittedBuffer,voiceTiming,fps,roleTrack,eligible) : undefined;
                   ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames:roleFrames,
+                    cues,
                     directions:sc.speechTurns?.map(turn=>turn.performance??actorDirectionForLine(sc,turn.text)),
                     visemes,articulation:roleTrack&&visemes?dialogueArticulation(visemes,roleFrames,roleTrack.labels,fps):undefined});
                 }

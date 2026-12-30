@@ -2256,6 +2256,7 @@ export function FilmDirectorView({
           scenes: project.scenes,
           dataFilmSource: dataFrames ? dataFilmSource : undefined,
           spokenStoryboard,
+          localRoleAssets: spokenStoryboard && project.directorInput?.localCast ? project.assets : undefined,
           narratorGenre: project.genre,
           aspectRatio: productionExportAspect(project.productionSpecification),
           requestedResolution: productionExportResolution(project.productionSpecification),
