@@ -3270,10 +3270,14 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);
     const localStoryboard = prepareLocalStoryboardTools(mappedScenes, {
       fullClipMode, offlineOnly, localDialogueStage, newModelDraft: !offlineOnly && !offlineDraftWarning, generateImages, styles: specification.styles,
+      cast: offlineOnly && localRoles ? cast.map(({id,name})=>({id,name})) : undefined,
       styleSource: specification.styleSource, excludedStyles: specification.excludedStyles,
     });
     mappedScenes = localStoryboard.scenes;
     const localTools = localStoryboard.counts;
+    if (mappedScenes.some(scene=>scene.videoPrompt.includes('Himmel: Küstenlicht.'))) imageGenerationWarnings.push(
+      'Küstenlicht ist eingeplant. Ein kleines lokales Netz berechnet Himmel und Wasser bei passendem Außenort. Figuren und Kulisse bleiben prozedural.',
+    );
     if (Object.values(localTools).some(Boolean)) imageGenerationWarnings.push(
       `Lokale Figurenregie: ${localTools['figure-2d']} 2D-, ${localTools['stage-3d']} 3D- und ${localTools['ensemble-3d']} Zweifiguren-Szene(n) vorbereitet. Prozedurale Browser-Animation, keine neuronale Videogenerierung.`,
     );

@@ -2,6 +2,7 @@ import { resolveNarrativeAction, type NarrativeAction } from '../../../lib/narra
 import { compileEnsemble, selectEnsembleSpatialInteraction } from '../../../lib/ensembleStage.mjs';
 import { leadingFilmStyleDirections } from '../../../lib/filmStyleIntent.ts';
 import { wantsCoastalLight, COASTAL_LIGHT_CUE } from '../studio/coastalLight.ts';
+import { lanternCue } from '../studio/stageLantern.ts';
 
 interface Scene {
   id: string;
@@ -19,6 +20,7 @@ interface Options {
   newModelDraft?: boolean;
   /** Explicit visible local roles, no authored aesthetic or media. */
   localDialogueStage?: boolean;
+  cast?: readonly {id:string;name:string}[];
   generateImages: boolean;
   styles: readonly string[];
   styleSource: string;
@@ -129,6 +131,10 @@ export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], option
             !scene.speechTurns.some(turn => scene.characterIds.includes(turn.speakerId))) return scene;
         tool = 'ensemble-3d';
         cues.push('Ensemble: dialog.');
+        if (options.offlineOnly && scene.durationSec>=6) {
+          const transfer=lanternCue(authored,scene.characterIds,options.cast);
+          if (transfer) cues.push(transfer);
+        }
       }
     } else {
       if (!action || !actionVerbs[action].test(prompt)) return scene;

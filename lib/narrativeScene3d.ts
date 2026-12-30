@@ -4,6 +4,7 @@ import { dialogueCamera } from '../src/zero/studio/dialogueCamera.ts';
 import { articulateHand, dialogueExpression, dialogueReach, sculptFace } from '../src/zero/studio/facialPerformance.ts';
 import { paintLandscape } from './stageLandscape.ts';
 import { hasCoastalLight } from '../src/zero/studio/coastalLight.ts';
+import { blendPosition, lanternAt, lanternGiver, graspLantern, type Lantern } from '../src/zero/studio/stageLantern.ts';
 import { compileEnsemble, ensembleAt, ensembleCamera, stageCharacterLook, ensembleListener, ensembleHandTarget, ensembleExpression, type EnsembleVoice } from './ensembleStage.mjs';
 import { actorBodyAt, solveMotionLimb, actorPhonemeAt, groundContactMode, solveGroundedLimb } from './actorMotionTrack.mjs';
 import { actorFaceAt } from './actorFaceTrack.mjs';
@@ -98,7 +99,30 @@ export function narrativeDoorRig3d(opening:number) {
     handle:add(hinge,[Math.cos(angle)*0.9,-0.04,-Math.sin(angle)*0.9-0.055]),
     actorX:0.95-0.47*open,actorZ:1.0-0.65*open};
 }
-function paint(ctx:CanvasRenderingContext2D,camera:NarrativeCamera3d,faces:Face[],room=false,lighting?:StageLighting) {
+function lampMesh(list:Face[],light:Lantern) {
+  const {local,bar}=light;
+  const brass=rgb(160,94,42),rim=rgb(64,48,42);
+  limb(list,add(bar,[-.14,0,0]),add(bar,[.14,0,0]),.014,.014,brass);
+  for (const sign of [-1,1]) {
+    const top=add(bar,[sign*.132,0,0]);
+    limb(list,top,local(sign*.105,-.095,0),.009,.009,rim);
+    limb(list,local(sign*.105,-.095,0),local(sign*.067,-.145,0),.009,.009,brass);
+  }
+  const band=(y:number,h:number,top:number,bottom:number,color:RGB)=>
+    limb(list,local(0,y,0),local(0,y-h,0),top,bottom,color);
+  band(-.115,.025,.042,.042,brass);
+  band(-.14,.043,.049,.097,rim);
+  band(-.18,.012,.098,.094,brass);
+  band(-.192,.118,.064,.072,rgb(255,215,112));
+  band(-.31,.026,.097,.092,brass);
+  band(-.336,.017,.092,.073,rim);
+  for (let i=0;i<5;i++){
+    const x=.078*Math.cos(2*Math.PI*i/5),z=.078*Math.sin(2*Math.PI*i/5);
+    limb(list,local(x,-.183,z),local(x,-.317,z),.006,.008,rim);
+  }
+}
+
+function paint(ctx:CanvasRenderingContext2D,camera:NarrativeCamera3d,faces:Face[],room=false,lighting?:StageLighting,lamp?:Lantern) {
   // Clip against the near plane before projection. Backfaces and hidden
   // surfaces are discarded; visible faces are ordered by camera-space depth.
   const visible: Array<{points:Vec[];depth:number;color:string}>=[];
@@ -114,6 +138,14 @@ function paint(ctx:CanvasRenderingContext2D,camera:NarrativeCamera3d,faces:Face[
     const depth=mean(clipped)[2],shade=0.56+0.44*Math.max(0,dot(f.normal,light));
     const fog=clamp((depth-3)/20)*0.45;
     const channels=lighting?shadeStageFace(f.color,room?mul(f.normal,-1):f.normal,fog,lighting):f.color.map((v,i)=>Math.round(v*shade*(1-fog)+[35,47,63][i]*fog));
+    if(lamp) {
+      const ray=sub(lamp.center,f.center),d2=dot(ray,ray);
+      if (d2<2.25) {
+        const facing=Math.max(0,dot(room?mul(f.normal,-1):f.normal,unit(ray)));
+        const power=lamp.intensity*(.07+.93*facing)*(.18/(.16+d2))*(1-d2/2.25);
+        for(let i=0;i<3;i++)channels[i]=Math.round(Math.min(255,channels[i]+[104,52,15][i]*power));
+      }
+    }
     const color='rgb('+channels.join(',')+')';
     visible.push({points:clipped,depth:depth-(f.relief??0),color});
   }
@@ -175,13 +207,16 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     groupCamera.target[1] += .24;
     if(station==='radio')groupCamera.eye[2] += .24;
   }
-  const dialogue=ensemble?.mode==='dialog' && ensembleVoice?.shot && !spatial.framing &&
+  const giver=ensemble?.mode==='dialog' && !ensemble.blocking ? lanternGiver(context,duration) : undefined;
+  const lamp=giver ? lanternAt(t,giver) : undefined;
+  const dialogue=ensemble?.mode==='dialog' && (!lamp || t>=6.1) && ensembleVoice?.shot && !spatial.framing &&
     !/Kameraregie:|Kameraperspektive:|Kamerapfad:|Totale|durchgehende Einstellung|ohne (?:Kamerawechsel|Schnitt)|Plansequenz/iu.test(context)
     ? dialogueCamera(placements,ensembleVoice.shot) : undefined;
   const lens=dialogue ?? groupCamera;
   const camera=narrativeCamera3d(width,height,lens.eye,lens.target);
   const coastalLens=(exterior==='harbor'||exterior==='coast') && hasCoastalLight(context) ? camera : undefined;
   const room:Face[]=[],props:Face[]=[],actor:Face[]=[];
+  if(lamp)lampMesh(props,lamp);
   if (station) {
     if (station==='harbor-window') {
       box(props,[0,.78,2.1],[12,.082,.39],rgb(133,89,61));
@@ -301,7 +336,10 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     ? dialogueExpression(t,Math.sign(x),actorKey,speakingOnStage || !placement ? ensembleVoice : undefined) : undefined;
   const listening=placement && speakingOnStage && !Number.isFinite(ensembleVoice?.turnProgress) && !authoredFace
     ? ensembleListener(placement,ensembleVoice,p) : 0;
-  const head=add(shoulder,[reaction.gaze*0.55,0.23+listening,-0.015]),yaw=reaction.gaze*5+(action==='door'?-0.85*stage.contact:action==='phone'?-0.16*pose.reach:0)+(faceTrack?.head??0)*0.25+(placement?.yaw??0)+(acting?.yaw??0);
+  const head=add(shoulder,[reaction.gaze*0.55,0.23+listening,-0.015]);
+  const lookAtProp=lamp && acting && !/Mimik(?:spur)?:/iu.test(context) ? lamp.attention : 0;
+  const faceYaw=reaction.gaze*5+(action==='door'?-0.85*stage.contact:action==='phone'?-0.16*pose.reach:0)+(faceTrack?.head??0)*0.25+(placement?.yaw??0)+(acting?.yaw??0);
+  const yaw=lamp && lookAtProp ? faceYaw+(Math.max(-.86,Math.min(.86,-Math.atan2(lamp.bar[0]-head[0],head[2]-lamp.bar[2])))-faceYaw)*lookAtProp : faceYaw;
   for(const side of [-1,1]){
     const a=add(hip,[side*0.105,0,0]),legacyKnee:Vec=[x+side*0.13,0.50+bob,z+side*gait*0.11-0.025],baseAnkle:Vec=[x+side*0.13,0.12+Math.max(0,side*gait)*0.065,z+side*gait*0.19];
     const poleOffset=side<0?body?.leftKnee:body?.rightKnee;
@@ -348,12 +386,15 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     const beat=placement && ensemble?.mode==='dialog' && !ensemble.blocking && !authoredBody && !contact &&
       !/(?:Körperspur(?: HD)?|Sprechgestik|Choreografie):/iu.test(context)
       ? dialogueReach(a,index,placement.x,placement.id,ensembleVoice) : undefined;
-    const arm=(body||contact||beat)&&solveMotionLimb(a,contact??beat?.wrist??ordinary,
+    const grip=beat && lamp && (x<0 ? index===1 : index===0) ? lamp.grip(x<0 ? -1 : 1) : undefined;
+    const wrist=beat && grip ? blendPosition(beat.wrist,grip.wrist,grip.weight) : beat?.wrist;
+    const arm=(body||contact||beat)&&solveMotionLimb(a,contact??wrist??ordinary,
       beat?.pole??(poleOffset?add(legacy,mul(poleOffset,0.35)):legacy),0.30,0.28);
     const c=arm?.end??target,b=arm?.joint??(jointRig?spatialJoint(a,c,legacy,0.30,0.28):legacy);
     limb(actor,a,b,0.09,0.072,jacket);limb(actor,b,c,0.072,0.052,costume.sleeve);
     if (beat && arm && look) {
-      const {palm,digits}=articulateHand(c,b,index,beat.lift);
+      const hand=articulateHand(c,b,index,beat.lift);
+      const {palm,digits}=grip ? graspLantern(hand,c,grip) : hand;
       limb(actor,add(c,mul(sub(b,c),.075)),c,.055,.053,look.trim);
       limb(actor,c,palm,.036,.044,skin);
       for (const [i,[base,joint,tip]] of digits.entries()) {
@@ -362,7 +403,8 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
       }
     } else ellipsoid(actor,c,[0.064,0.07,0.052],skin,0,4,8);
   }
-  const cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(acting?.pitch??0),sp=Math.sin(acting?.pitch??0);
+  const pitch=(acting?.pitch??0)+lookAtProp*.245;
+  const cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
   const local=([a,b,c]:Vec):Vec=>{
     const z=cp*c-sp*b;
     return add(head,[cy*a+sy*z,cp*b+sp*c,-sy*a+cy*z]);
@@ -408,7 +450,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     const chin=[.96,1.10,1.035,.92][look.cut];
     const profile=([x,y,z]:Vec)=>local([x*(1+(chin-1)*clamp(-y/.12)),y,z]);
     sculptFace((vertices,colour,relief)=>face(actor,vertices.map(profile),colour,skull,relief),{
-      expression:eye, skin, hair:look.hair, iris:iris[look.cut],
+      expression:lookAtProp?{...eye,lookY:eye.lookY-lookAtProp*.004}:eye, skin, hair:look.hair, iris:iris[look.cut],
       eyes:eyeOpen*eye.squint, brow:faceTrack?.brow??0,
       gaze:authoredFace ? (faceTrack?.gaze??0)*.009 : (placement?.gaze??0)*.008+(faceTrack?.gaze??0)*.004,
       width:phoneme?.width??1,opening:actorMouth>0 ? (phoneme?.opening??actorMouth) : 0,
@@ -430,9 +472,21 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     if (station) paintSignalRoom(ctx,width,height,station,timeOfDay,t,point=>projectNarrativePoint(camera,point));
     else if (exterior) paintLandscape(ctx,width,height,exterior,timeOfDay,t,point=>projectNarrativePoint(camera,point),coastalLens);
     else { ctx.fillStyle='#192537';ctx.fillRect(0,0,width,height); }
-    paint(ctx,camera,room,true,lighting);
+    paint(ctx,camera,room,true,lighting,lamp);
     for(const point of placements.length?placements:[{x,z}]){const shadow=projectNarrativePoint(camera,[point.x,0.015,point.z]);if(shadow){ctx.fillStyle='rgba(0,0,0,.32)';ctx.beginPath();ctx.ellipse(shadow.x,shadow.y,width*0.105,width*0.031,0,0,Math.PI*2);ctx.fill();}}
-    paint(ctx,camera,[...props,...actor],false,lighting);
+    paint(ctx,camera,[...props,...actor],false,lighting,lamp);
+    if(lamp) {
+      const bulb=projectNarrativePoint(camera,lamp.center);
+      if (bulb && bulb.depth>.2) {
+        const r=.335*camera.focal/bulb.depth;
+        const glow=ctx.createRadialGradient(bulb.x,bulb.y,0,bulb.x,bulb.y,r);
+        glow.addColorStop(0,'rgba(255,248,200,'+(.96*lamp.intensity)+')');
+        glow.addColorStop(.24,'rgba(255,207,92,.53)');
+        glow.addColorStop(1,'rgba(255,156,56,0)');
+        ctx.fillStyle=glow;
+        ctx.fillRect(bulb.x-r,bulb.y-r,2*r,2*r);
+      }
+    }
     const vignette=ctx.createRadialGradient(width*.48,height*.44,width*.2,width*.48,height*.44,height*.65);vignette.addColorStop(0,'rgba(0,0,0,0)');vignette.addColorStop(1,'rgba(0,0,0,.38)');ctx.fillStyle=vignette;ctx.fillRect(0,0,width,height);
     const message=/Nachricht:\s*([^.!?\n]{1,100}[.!?]?)/iu.exec(sceneText)?.[1]?.trim();
     if(action==='phone'&&stageReach>.95&&message){const u=Math.min(width,height),left=width*.10,top=height*.10,w=width*.80,pad=u*.035;

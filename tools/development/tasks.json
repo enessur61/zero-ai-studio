@@ -335,7 +335,9 @@
         "tests/facialPerformance.test.ts",
         "src/zero/studio/coastalLight.ts",
         "src/zero/studio/coastalWeights.ts",
-        "tests/coastalLight.test.ts"
+        "tests/coastalLight.test.ts",
+        "src/zero/studio/stageLantern.ts",
+        "tests/stageLantern.test.ts"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -419,7 +421,8 @@
         "tests/speechSpectrum.test.ts",
         "tests/speechClock.test.ts",
         "tests/facialPerformance.test.ts",
-        "tests/coastalLight.test.ts"
+        "tests/coastalLight.test.ts",
+        "tests/stageLantern.test.ts"
       ]
     },
     {
