@@ -74,7 +74,7 @@ import { createNewFilmQuotaProbe, planDirectorSceneVideoRoutes, preflightNewDire
 import { checkEarlyZeroGpuQuota, observeZeroGpuQuota } from '../lib/zeroGpuReadiness.ts';
 import { ZERO_GPU_QUOTA_REQUIREMENTS } from '../lib/zeroGpuQuotaPolicy.ts';
 import { archiveGeminiRoleTake } from '../src/zero/memory/geminiRoleArchive.ts';
-import { productionExportAspect, productionExportResolution, resolveProductionSpecification, assertSupportedProductionSpecification } from '../lib/productionSpecification.ts';
+import { directorClipLayout, productionExportAspect, productionExportResolution, resolveProductionSpecification, assertSupportedProductionSpecification } from '../lib/productionSpecification.ts';
 import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareLocalFilmExample, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, assertWorkspaceFilmResumeUnchanged, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
 import { buildInfinityProductionPlan } from '../src/zero/compiler/infinityProductionPlan.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
@@ -1137,7 +1137,9 @@ export function FilmDirectorView({
     const reviewNewVideo = (models: readonly RequiredVideoContract[], signal?: AbortSignal) =>
       reviewNewDirectorVideoContracts(models, async (model, active) => {
         await verifyNewQuota(model, active);
-        await checkZeroGpuAvailability(model, active);
+        const layout = !resumeProjectId && strictClipRun && resolveProductionSpecification(idea, targetDurationSec).aspectRatio === '16:9'
+          ? 'wide-v1' : undefined;
+        await checkZeroGpuAvailability(model, active, undefined, layout);
       }, verifiedNewVideoContracts, signal);
     let optionalAudioRoute: OptionalAudioRoute | undefined;
     let scoreSourceRecovery: {project:{id:string;ownerId?:string;version:number;updatedAt:string};proof:AudioByteIdentity}|undefined;
@@ -1957,7 +1959,8 @@ export function FilmDirectorView({
               }
               return { model: route.model, prompt, image, audio: undefined, durationSec, seed, ...(reference.identityConflict && {identityConflict: true as const}), ...(reference.referenceSources && {referenceSources: reference.referenceSources}) };
           }
-          type ClipInput = Awaited<ReturnType<typeof prepareInput>> & { referenceOrigin?: DirectorReferenceOrigin };
+          type ClipInput = Awaited<ReturnType<typeof prepareInput>> & { referenceOrigin?: DirectorReferenceOrigin; clipLayout?: 'wide-v1' };
+          const layout = directorClipLayout(project.productionSpecification);
           let prepared: { sceneId: string; signature: string; input: ClipInput; resumeOnly?: boolean } | undefined;
           const selectClipTool = createDirectorClipToolSelector(async signal => {
             signal?.throwIfAborted();
@@ -1966,7 +1969,7 @@ export function FilmDirectorView({
             return optionalAudioRoute ?? resolveDirectorAudioContract(
               async () => {
                 await checkEarlyZeroGpuQuota('ltx25audio', signal);
-                await checkZeroGpuAvailability('ltx25audio', signal);
+                await checkZeroGpuAvailability('ltx25audio', signal, undefined, layout);
               }, true, signal,
             );
           });
@@ -1978,7 +1981,7 @@ export function FilmDirectorView({
             if (!frame) throw new Error('Filmrolle fehlt im bestätigten Frameplan.');
             const context = directorPerformanceContext(scene, frame, productionCharacters, audioDriven,
               verifiedRoleClocks.get(scene), base.referenceOrigin);
-            return prepareDirectorClipIdentity(base, prompt, historicalPrompts, signal, context);
+            return prepareDirectorClipIdentity(layout ? { ...base, clipLayout: layout } : base, prompt, historicalPrompts, signal, context);
           }
 
           return prepareFullSceneClips(project.scenes, {
@@ -2256,6 +2259,9 @@ export function FilmDirectorView({
             measure: async (blob, signal, scene, cutDurationSec) => {
               const quality = await inspectGeneratedClip(blob, signal, undefined, undefined, cutDurationSec);
               signal?.throwIfAborted();
+              if (layout && quality.width <= quality.height && isCurrentProduction()) {
+                recordProductionWarning(`${scene.title} · Trotz Querformatvorgabe lieferte das Modell ${quality.width} × ${quality.height} Pixel. Bitte den Bildausschnitt prüfen.`);
+              }
               const message = clipVisualReviewWarning(quality);
               if (message && isCurrentProduction()) recordProductionWarning(`${scene.title} · ${message}`);
               return quality.duration;

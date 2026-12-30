@@ -6,6 +6,25 @@ import { productionSignature, productionArchiveId, productionMediaDigest } from 
 import { findCompleteArchivedClip, ltxSceneCut, createSceneArchiveLookup } from '../lib/fullSceneClips.ts';
 import { buildDirectorModelPrompt } from '../lib/directorMotionPrompt.ts';
 import { prepareMotionPrompt } from '../lib/clipQuality.ts';
+
+test('wide framing is isolated from every previous signed portrait variant and pending job',async()=>{
+  const base={model:'ltx23',prompt:'One continuous shot',durationSec:8,seed:36};
+  const history=new Set(['An older exact instruction']);
+  const portrait=await prepareDirectorClipIdentity(base,base.prompt,history,undefined,{scene:'one'});
+  const landscape=await prepareDirectorClipIdentity({...base,clipLayout:'wide-v1' as const},base.prompt,history,undefined,{scene:'one'});
+  const old=await portrait.archiveSignatures(),wide=await landscape.archiveSignatures();
+  assert.equal(old.length,3);
+  assert.equal(wide.length,3);
+  for(const signature of old) {
+    assert.equal(await landscape.exactInput(signature),undefined);
+    assert.ok(!wide.includes(signature));
+  }
+  for(const signature of wide) {
+    assert.equal(await portrait.exactInput(signature),undefined);
+    assert.equal((await landscape.exactInput(signature))?.clipLayout,'wide-v1');
+  }
+  assert.equal((await portrait.exactInput(old[0]))?.prompt,base.prompt);
+});
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 
 test('archive-only work does not check the narrator provider; missing work shares one readiness check', async () => {

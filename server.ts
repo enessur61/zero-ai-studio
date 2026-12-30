@@ -2995,6 +2995,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     assertSupportedProductionSpecification(specification);
     const targetDurationSec = specification.durationSec;
     const fullClipMode = req.body?.fullClipMode === true;
+    if (fullClipMode && specification.aspectRatio === '16:9') specification.clipLayout = 'wide-v1';
     const directorVoice = req.body?.directorVoice;
     const localRoles = req.body?.localCast === true;
     const piperRole = req.body?.studioPiperRole;
@@ -3282,7 +3283,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     if (Object.values(localTools).some(Boolean)) imageGenerationWarnings.push(
       `Lokale Figurenregie: ${localTools['figure-2d']} 2D-, ${localTools['stage-3d']} 3D- und ${localTools['ensemble-3d']} Zweifiguren-Szene(n) vorbereitet. Prozedurale Browser-Animation, keine neuronale Videogenerierung.`,
     );
-    if (fullClipMode && specification.aspectRatio === '16:9') imageGenerationWarnings.push('Der MP4-Export nutzt 16:9. Die vorhandenen LTX-Adapter verwenden feste Generierungsformate; native Querformat-Generierung ist nicht bestätigt.');
+    if (specification.clipLayout === 'wide-v1') imageGenerationWarnings.push('ZERO fordert Querformat an. LTX 2.3 erhält 768 × 512 Pixel, LTX 2.5 Audio erhält 16:9 mit 512p. Die MP4 wird in 16:9 geschnitten. Die tatsächlich gelieferte Auflösung kann abweichen.');
     if (filmStyle.styles.length > 1) {
       const ambiguous = mappedScenes.filter(scene => {
         const assigned = sceneFilmStyles(scene);

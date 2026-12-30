@@ -8,6 +8,7 @@ import { awaitVideoRead } from '../../../lib/videoValidation.ts';
 
 type ClipInput = {
   model: string;
+  clipLayout?: 'wide-v1';
   prompt: string;
   durationSec: number;
   seed: number;
@@ -91,6 +92,12 @@ export async function prepareDirectorClipIdentity<T extends ClipInput>(
   // Snapshot the authored inputs before any asynchronous native read. Blob
   // contents are immutable; the caller's object and prompt set need not be.
   const input = Object.freeze({ ...base, prompt });
+  if (input.clipLayout !== undefined && (input.clipLayout !== 'wide-v1' ||
+      input.model !== 'ltx23' && input.model !== 'ltx25audio')) throw new Error('Ungültiges KI-Szenenformat.');
+  // Never look up or resume a portrait request under the wide signature.
+  // Omit the field entirely for the pre-existing archive format.
+  const layout: Record<string,string> = {};
+  if (input.clipLayout) layout.clipLayout = input.clipLayout;
   const variants = [...new Set([prompt, ...historicalPrompts])];
   const context = performanceContext === undefined ? undefined : canonicalProductionInput(performanceContext);
   const image = await productionMediaDigest(input.image, signal);
@@ -98,10 +105,10 @@ export async function prepareDirectorClipIdentity<T extends ClipInput>(
   const audio = await productionMediaDigest(input.audio, signal);
   signal?.throwIfAborted();
   const signatureFor = (candidate: string) => productionSignature({
-    model: input.model, prompt: candidate, durationSec: input.durationSec, seed: input.seed, image, audio,
+    model: input.model, prompt: candidate, durationSec: input.durationSec, seed: input.seed, image, audio, ...layout,
   }, signal);
   const signature = context === undefined ? await signatureFor(prompt) : await productionSignature({
-    model: input.model, prompt, durationSec: input.durationSec, seed: input.seed, image, audio, performanceContext: context,
+    model: input.model, prompt, durationSec: input.durationSec, seed: input.seed, image, audio, ...layout, performanceContext: context,
     imageFormat: input.image ? [input.image.type, input.image.size] : null, audioFormat: input.audio ? [input.audio.type, input.audio.size] : null,
   }, signal);
   signal?.throwIfAborted();

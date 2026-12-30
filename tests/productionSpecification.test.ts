@@ -4,6 +4,20 @@ import { applyFilmStyle, FILM_STYLES } from '../lib/filmStyleIntent.ts';
 import { resolveProductionSpecification as resolve, resolveModelProductionStyles, productionExportAspect, productionExportResolution, assertSupportedProductionSpecification } from '../lib/productionSpecification.ts';
 import { actorDirectionForLine, isNarratorDirection, NARRATOR_DIRECTIONS, narratorDirectionForScene, narratorSceneGain } from '../lib/narratorDirection.ts';
 
+test('only new wide clip projects change the saved orientation contract',async()=>{
+  const {directorClipLayout}=await import('../lib/productionSpecification.ts');
+  const {productionProjectIdentity}=await import('../src/zero/compiler/persistedSceneContract.ts');
+  const spec=resolve('Anime in 16:9');
+  const wide={...spec,clipLayout:'wide-v1' as const};
+  assert.equal(directorClipLayout(undefined),undefined);
+  assert.equal(directorClipLayout(spec),undefined);
+  assert.equal(directorClipLayout(wide),'wide-v1');
+  assert.throws(()=>directorClipLayout({...wide,aspectRatio:'9:16'}),/Bildformat/);
+  const identity=(s:typeof spec)=>productionProjectIdentity({productionSpecification:s} as never);
+  assert.notEqual(identity(spec),identity(wide));
+  assert.equal(identity(spec),identity({...spec,clipLayout:undefined}));
+});
+
 test('one prompt controls runtime, format, language, style and quality', () => {
   const spec = resolve('Erstelle eine 90 Sekunden lange Anime-Serie in 16:9 und 1080p auf Deutsch');
   assert.deepEqual(spec, { version: 1, durationSec: 90, aspectRatio: '16:9', language: 'de', quality: 'high-end', qualityExplicit: true, requestedResolution: '1080p', styles: ['anime'], excludedStyles: [], styleSource: 'explicit' });

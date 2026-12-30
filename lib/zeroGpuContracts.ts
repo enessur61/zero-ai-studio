@@ -11,15 +11,17 @@ export function zeroGpuContract(model: ZeroGpuModel) {
   if (!Object.prototype.hasOwnProperty.call(contracts, model)) throw new Error('Unbekanntes ZeroGPU-Modell.');
   return contracts[model];
 }
-export function zeroGpuArguments(model: ZeroGpuModel, prompt: string, image: object | null, audio: object | null, seed: number, durationSec?: number, parameterOrder?: readonly string[]): unknown[] {
+export function zeroGpuArguments(model: ZeroGpuModel, prompt: string, image: object | null, audio: object | null, seed: number, durationSec?: number, parameterOrder?: readonly string[], layout?: 'wide-v1'): unknown[] {
   if (durationSec !== undefined && model !== 'ltx23') throw new Error('Variable Clipdauer ist nur für LTX 2.3 bestätigt.');
+  if (layout !== undefined && (layout !== 'wide-v1' || model !== 'ltx23' && model !== 'ltx25audio')) throw new Error('Ungültiges LTX-Querformat.');
   switch (model) {
-    case 'ltx23': return [image,prompt,ltx23ClipDuration(durationSec ?? 3),false,seed,false,768,512];
+    // Same pixel budget. These arguments are height, width, in that order.
+    case 'ltx23': return [image,prompt,ltx23ClipDuration(durationSec ?? 3),false,seed,false,...(layout ? [512,768] : [768,512])];
     // Fixed duration, fast decoder, no separate prompt-enhancement request.
     case 'ltx25': return [prompt,image,832,512,3,seed,'conv',false,false,false];
     case 'ltx25audio': {
       if (!image || !audio) throw new Error('LTX Audio benötigt ein Startbild und eine vollständige WAV-Spur.');
-      const values: Record<string, unknown> = { image, audio, prompt, aspect_ratio: '9:16', resolution: '512p', seed, loras: null };
+      const values: Record<string, unknown> = { image, audio, prompt, aspect_ratio: layout ? '16:9' : '9:16', resolution: '512p', seed, loras: null };
       const order = parameterOrder ?? contracts.ltx25audio.parameters;
       if (order.length !== 7 || new Set(order).size !== 7 || !order.every(name => Object.prototype.hasOwnProperty.call(values, name))) throw new Error('LTX-Audio-API hat sich geändert.');
       return order.map(name => values[name]);

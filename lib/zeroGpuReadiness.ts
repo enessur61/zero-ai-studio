@@ -118,7 +118,7 @@ export function zeroGpuServerFetcher(model: ZeroGpuQuotaModel, fetcher: typeof f
 
 const record = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 interface Contract { space: string; origin: string; endpoint: string; parameters: readonly string[] }
-export async function verifyZeroGpuContract(contract: Contract, request: ReturnType<typeof zeroGpuRequest>, audioContract = false, provider: ZeroGpuProviderLabel = 'ZeroGPU', active = AbortSignal.timeout(10000)) {
+export async function verifyZeroGpuContract(contract: Contract, request: ReturnType<typeof zeroGpuRequest>, audioContract = false, provider: ZeroGpuProviderLabel = 'ZeroGPU', active = AbortSignal.timeout(10000), layout?: 'wide-v1') {
   const unknown = () => new Error(provider + ': ZeroGPU-Status oder API-Metadaten unbestätigt. Kein Auftrag gestartet.');
   active.throwIfAborted();
   const runtime = record(await readZeroGpuJson(await request(`https://huggingface.co/api/spaces/${contract.space}/runtime`), active, provider, 128 * 1024));
@@ -143,6 +143,28 @@ export async function verifyZeroGpuContract(contract: Contract, request: ReturnT
       return name;
     });
   }
+  // The new Director path requires a compatible declared control, not
+  // just a familiar parameter name. Never infer support from the default.
+  function checkLayout(endpoint: string) {
+    if (layout === undefined) return;
+    const params = record(endpoints![endpoint])?.parameters;
+    const supports = (name:string, required:string | number) => {
+      if (!Array.isArray(params)) return false;
+      const param = record(params.find(item => record(item)?.parameter_name === name));
+      const schema = record(param?.type);
+      if (typeof required === 'string') return schema?.type === 'string' &&
+        Array.isArray(schema.enum) && schema.enum.includes(required);
+      if (schema?.type !== 'integer' || param?.component !== 'Number') return false;
+      return (schema.minimum === undefined || typeof schema.minimum === 'number' && schema.minimum <= required) &&
+        (schema.maximum === undefined || typeof schema.maximum === 'number' && schema.maximum >= required) &&
+        (schema.enum === undefined || Array.isArray(schema.enum) && schema.enum.includes(required));
+    };
+    if (layout !== 'wide-v1' || !(audioContract ?
+      supports('aspect_ratio','16:9') && supports('resolution','512p') :
+      supports('width',768) && supports('height',512))) {
+      throw new ZeroGpuContractUnavailableError(provider + ' hat die Vorgaben für das Querformat nicht bestätigt. Kein Auftrag gestartet.');
+    }
+  }
   if (audioContract) {
     // The documented A2V tool uses named parameters. Read their actual order
     // from the pinned host; never upload if the endpoint or input set drifted.
@@ -152,10 +174,12 @@ export async function verifyZeroGpuContract(contract: Contract, request: ReturnT
         expected.every(name => names.includes(name)) ? [{ endpoint, names }] : [];
     });
     if (candidates.length !== 1) throw new ZeroGpuContractUnavailableError(provider + ': ZeroGPU-Audio-API hat sich geändert oder ist mehrdeutig. Kein Auftrag gestartet.');
+    checkLayout(candidates[0].endpoint);
     return candidates[0];
   }
   const names = namesFor(contract.endpoint);
   if (!names || names.length !== expected.length || !expected.every((name, i) => names[i] === name)) throw new ZeroGpuContractUnavailableError(provider + ': ZeroGPU-API hat sich geändert. Kein Auftrag gestartet.');
+  checkLayout(contract.endpoint);
   return { endpoint: contract.endpoint, names: expected };
 }
 
@@ -274,11 +298,11 @@ export async function checkEarlyZeroGpuQuota(model: ZeroGpuQuotaModel, signal?: 
 }
 
 /** Metadata-only readiness shared by video and voice; never spends GPU quota. */
-export async function checkPublicZeroGpuContract(contract: Contract, provider: ZeroGpuProviderLabel, audioContract: boolean, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<void> {
+export async function checkPublicZeroGpuContract(contract: Contract, provider: ZeroGpuProviderLabel, audioContract: boolean, signal?: AbortSignal, fetcher: typeof fetch = fetch, layout?: 'wide-v1'): Promise<void> {
   const deadline = AbortSignal.timeout(10000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   try {
-    await verifyZeroGpuContract(contract, zeroGpuRequest(active, fetcher, provider), audioContract, provider, active);
+    await verifyZeroGpuContract(contract, zeroGpuRequest(active, fetcher, provider), audioContract, provider, active, layout);
     active.throwIfAborted();
   } catch (error) {
     signal?.throwIfAborted();

@@ -52,5 +52,6 @@ export function productionProjectIdentity(project: StudioProject): string {
       input.mixProjectMusic, input.sendClipReferences === true, input.sendAudioReferences === true,
       input.allowOwnServerCpuMp4 === true, ...localCast, ...(input.localScore !== undefined ? [input.localScore] : []), ...(input.lipSyncScopeVersion !== undefined ? [['lipSyncScopeVersion', input.lipSyncScopeVersion]] : [])] : null,
     spec ? [spec.version, spec.durationSec, spec.aspectRatio, spec.language, spec.quality, spec.qualityExplicit,
-      spec.requestedResolution, spec.styles, spec.styleSource, spec.excludedStyles] : null]);
+      spec.requestedResolution, spec.styles, spec.styleSource, spec.excludedStyles,
+      ...(spec.clipLayout === undefined ? [] : [['clipLayout', spec.clipLayout]])] : null]);
 }

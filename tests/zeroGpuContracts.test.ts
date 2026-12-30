@@ -13,7 +13,7 @@ function wav(seconds: number, audible = false) {
   if (audible) for (let i = 44; i < b.length; i += 2) b.writeInt16LE(Math.round(Math.sin(i / 10) * 4000), i);
   return new Blob([b], {type:'audio/wav'});
 }
-function mock(model: ZeroGpuModel, expected: unknown[], options: { mismatch?: boolean; failure?: boolean; names?: string[]; endpoint?: string; ambiguous?: boolean } = {}) {
+function mock(model: ZeroGpuModel, expected: unknown[], options: { mismatch?: boolean; failure?: boolean; names?: string[]; endpoint?: string; ambiguous?: boolean; controls?:Record<string,unknown> } = {}) {
   const c = zeroGpuContract(model), calls: string[] = [], uploads: string[] = [];
   const endpoint = options.endpoint ?? c.endpoint;
   const providerFetch: typeof fetch = async (url, init) => {
@@ -23,7 +23,9 @@ function mock(model: ZeroGpuModel, expected: unknown[], options: { mismatch?: bo
     if (path.endsWith('/runtime')) { assert.equal(path,'https://huggingface.co/api/spaces/'+c.space+'/runtime'); return new Response(JSON.stringify({stage:'RUNNING',hardware:{current:'zero-a10g',requested:'zero-a10g'}}),{headers:{'x-ratelimit-remaining':'10'}}); }
     assert.ok(path.startsWith(c.origin + '/'));
     if (path.endsWith('/info')) {
-      const signature = { parameters: (options.mismatch ? ['wrong'] : options.names ?? c.parameters).map(parameter_name=>({parameter_name})) };
+      const signature = { parameters: (options.mismatch ? ['wrong'] : options.names ?? c.parameters).map(parameter_name=>({
+        parameter_name, ...(options.controls?.[parameter_name] as object | undefined),
+      })) };
       return Response.json({ named_endpoints: { [endpoint]: signature, ...(options.ambiguous && { '/ltx25_image_audio_to_video_generate': signature }) } });
     }
     if (path.endsWith('/upload')) {
@@ -69,6 +71,38 @@ function mock(model: ZeroGpuModel, expected: unknown[], options: { mismatch?: bo
   return {fetcher,calls,uploads};
 }
 const media = (name:string) => ({path:'/tmp/'+name,orig_name:name,meta:{_type:'gradio.FileData'}});
+const wideControls = {
+  height: {component:'Number',type:{type:'integer'}},
+  width: {component:'Number',type:{type:'integer'}},
+  aspect_ratio: {component:'Radio',type:{type:'string',enum:['16:9','1:1','9:16']}},
+  resolution: {component:'Dropdown',type:{type:'string',enum:['512p','768p','1080p']}},
+};
+test('a new widescreen scene requests landscape pixels or named audio framing without changing the generation budget',async()=>{
+  const prompt='A crane unfolds in profile';
+  const wide=mock('ltx23',[null,prompt,8,false,44,false,512,768],{controls:wideControls});
+  await generateZeroGpuVideo({model:'ltx23',prompt,seed:44,durationSec:8,clipLayout:'wide-v1'},undefined,wide.fetcher);
+  const names=['audio','image','aspect_ratio','loras','prompt','resolution','seed'];
+  const audio=mock('ltx25audio',[media('speech.wav'),media('reference.jpg'),'16:9',null,prompt,'512p',73],
+    {names,endpoint:'/ltx25_image_audio_to_video_generate',controls:wideControls});
+  await generateZeroGpuVideo({model:'ltx25audio',prompt,seed:73,image,audio:wav(4,true),clipLayout:'wide-v1'},undefined,audio.fetcher);
+  assert.deepEqual(audio.uploads,['reference.jpg','speech.wav']);
+});
+test('unsupported, removed or smaller landscape controls stop before sending an image, voice or video request',async()=>{
+  for(const [model,controls] of [
+    ['ltx23',{}], ['ltx23',{...wideControls,width:{component:'Number',type:{type:'integer',maximum:512}}}],
+    ['ltx25audio',{}], ['ltx25audio',{...wideControls,aspect_ratio:{type:{type:'string',enum:['9:16']}}}],
+    ['ltx25audio',{...wideControls,resolution:{type:{type:'string',enum:['1080p']}}}],
+  ] as const){
+    const m=mock(model,[],{controls});
+    await assert.rejects(generateZeroGpuVideo({model,prompt:'turn',image,audio:model==='ltx23'?undefined:wav(3,true),
+      clipLayout:'wide-v1'},undefined,m.fetcher),/Querformat/);
+    assert.equal(m.calls.length,2);
+    assert.equal(m.uploads.length,0);
+  }
+  const m=mock('ltx23',[]);
+  await assert.rejects(generateZeroGpuVideo({model:'ltx23',prompt:'turn',clipLayout:'wide-v2' as never},undefined,m.fetcher),/Querformat/);
+  assert.equal(m.calls.length,0);
+});
 test('LTX 2.5 uses distinct run API, fixed duration and disabled enhancement',async()=>{
   const m=mock('ltx25',['Moving actor',media('reference.jpg'),832,512,3,77,'conv',false,false,false]);
   const b=await generateZeroGpuVideo({model:'ltx25',prompt:'Moving actor',image,seed:77},undefined,m.fetcher);

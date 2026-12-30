@@ -6,6 +6,9 @@ export interface ProductionSpecification {
   version: 1;
   durationSec: number;
   aspectRatio: '9:16' | '16:9';
+  /** Issued by the Director for a NEW wide production only. Older films
+   * requested portrait clips even when the final edit was landscape. */
+  clipLayout?: 'wide-v1';
   language: 'de' | 'en' | 'tr' | 'fr' | 'es';
   quality: 'high-end';
   qualityExplicit: boolean;
@@ -163,6 +166,14 @@ export function resolveModelProductionStyles(spec: ProductionSpecification, valu
 
 export function productionExportAspect(value: unknown): ProductionSpecification['aspectRatio'] {
   return value && typeof value === 'object' && 'version' in value && value.version === 1 && 'aspectRatio' in value && value.aspectRatio === '16:9' ? '16:9' : '9:16';
+}
+
+export function directorClipLayout(spec: ProductionSpecification | undefined) {
+  if (spec?.clipLayout === undefined) return;
+  if (spec.version !== 1 || spec.aspectRatio !== '16:9' || spec.clipLayout !== 'wide-v1') {
+    throw new Error('Das gespeicherte Bildformat der KI-Szenen ist widersprüchlich. Kein Videoauftrag gestartet.');
+  }
+  return spec.clipLayout;
 }
 
 export function assertSupportedProductionLanguage(spec: ProductionSpecification): void {

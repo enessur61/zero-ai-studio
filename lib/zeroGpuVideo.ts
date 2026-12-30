@@ -14,11 +14,11 @@ export { ZeroGpuProductionPausedError } from './zeroGpuDiagnostics.ts';
 const MAX_BYTES = 20 * 1024 * 1024;
 const providerLabels: Record<ZeroGpuModel, ZeroGpuProviderLabel> = { ltx23: 'LTX 2.3 (Video)', ltx25: 'LTX 2.5 (Video)', ltx25audio: 'LTX 2.5 Audio (Lippenanimation)', sadtalker: 'SadTalker (Porträt)' };
 export const ZERO_GPU_VIDEO_MODEL = 'LTX 2.3 Distilled';
-export interface ZeroGpuVideoInput { prompt: string; image?: Blob; seed?: number; model?: ZeroGpuModel; audio?: Blob; durationSec?: number; }
+export interface ZeroGpuVideoInput { prompt: string; image?: Blob; seed?: number; model?: ZeroGpuModel; audio?: Blob; durationSec?: number; clipLayout?: 'wide-v1'; }
 
 /** Reads public metadata only. Clip generation and remaining quota are unverified. */
-export async function checkZeroGpuAvailability(model: ZeroGpuModel, signal?: AbortSignal, fetcher: typeof fetch = zeroGpuServerFetcher(model, fetch)): Promise<void> {
-  return checkPublicZeroGpuContract(zeroGpuContract(model), providerLabels[model], model === 'ltx25audio', signal, fetcher);
+export async function checkZeroGpuAvailability(model: ZeroGpuModel, signal?: AbortSignal, fetcher: typeof fetch = zeroGpuServerFetcher(model, fetch), layout?: 'wide-v1'): Promise<void> {
+  return checkPublicZeroGpuContract(zeroGpuContract(model), providerLabels[model], model === 'ltx25audio', signal, fetcher, layout);
 }
 
 interface DirectorVideoCheckpoint {
@@ -30,6 +30,8 @@ interface DirectorVideoCheckpoint {
 
 export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: AbortSignal, fetcher: typeof fetch = fetch, checkpoint?: DirectorVideoCheckpoint, directorClip?: DirectorClipScope): Promise<Blob> {
   const model = input.model ?? 'ltx23';
+  const layout = input.clipLayout;
+  if (layout !== undefined && (layout !== 'wide-v1' || model !== 'ltx23' && model !== 'ltx25audio')) throw new Error('Ungültiges LTX-Querformat.');
   const contract = zeroGpuContract(model);
   const BASE = contract.origin;
   const API = BASE + '/gradio_api';
@@ -53,7 +55,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const provider = providerLabels[model];
   const request = zeroGpuRequest(active, zeroGpuServerFetcher(model, fetcher, directorClip), provider);
-  const verified = await verifyZeroGpuContract(contract, request, model === 'ltx25audio', provider, active);
+  const verified = await verifyZeroGpuContract(contract, request, model === 'ltx25audio', provider, active, layout);
   await checkServerZeroGpuQuota(model, provider, active, fetcher);
   const upload = async (blob: Blob, name: string) => {
     const form = new FormData(); form.append('files', blob, name);
@@ -65,7 +67,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const audio = input.audio ? await upload(input.audio, 'speech.wav') : null;
   const seed = Number.isSafeInteger(input.seed) && input.seed! >= 0 && input.seed! <= 2147483647 ? input.seed! : 42;
   const call = API + '/call' + verified.endpoint;
-  const body = JSON.stringify({ data: zeroGpuArguments(model, prompt, image, audio, seed, input.durationSec, verified.names) });
+  const body = JSON.stringify({ data: zeroGpuArguments(model, prompt, image, audio, seed, input.durationSec, verified.names, layout) });
   active.throwIfAborted();
   checkpoint?.begin(verified.endpoint);
   let submitted: { event_id?: unknown };
