@@ -299,6 +299,31 @@ try {
   assert.deepEqual(db.continuity?.events,before.continuity?.events);
   assert.deepEqual(db.continuity?.sceneVersions,before.continuity?.sceneVersions);
 
+  const planPath = '/series/'+linked.id+'/plan';
+  const planBody = { revision:0,arcs:[{title:'Ufer',beats:[
+    {season:1,episode:2,text:'Ruf'}, {season:1,episode:4,text:'Stille'}, {season:2,episode:1,text:'Antwort'},
+  ]}] };
+  assert.equal((await request(planPath,'PUT',planBody,false)).status,401);
+  const denied = await fetch(baseUrl+planPath,{method:'PUT',body:JSON.stringify(planBody),
+    headers:{...headers,cookie:'zero_session=foreign-test-session'}});
+  assert.equal(denied.status,404);
+  assert.equal((await request('/series/'+seriesId+'/plan','PUT',planBody)).status,404);
+  assert.equal((await request(planPath,'PUT',{...planBody,ownerId:'forged'})).status,400);
+  assert.equal((await request(planPath,'PUT',{...planBody,revision:2})).status,409);
+  assert.deepEqual(db,after);
+  const added=await request(planPath,'PUT',planBody);
+  assert.equal(added.status,200);
+  const confirmed={...planBody,revision:1};
+  assert.deepEqual(await json(added),{seriesId:linked.id,plan:confirmed});
+  assert.deepEqual((await json(await request('/series/'+linked.id))).series.plan, confirmed);
+  assert.deepEqual(db.projects,after.projects);
+  assert.deepEqual(db.continuity?.events,after.continuity?.events);
+  assert.deepEqual(db.continuity?.knowledge,after.continuity?.knowledge);
+  const checkpoint=structuredClone(db);
+  assert.equal((await request(planPath,'PUT',planBody)).status,409);
+  forceConflict=true;
+  assert.equal((await request(planPath,'PUT',confirmed)).status,409);
+  assert.deepEqual(db,checkpoint);
   const batch = Array.from({length:122},(_,i)=>'owned-'+i);
   db.projects.push(...batch.map(id=>({...db.projects[0],id})));
   const long = await request('/series','POST',{title:'Langfassung',projectIds:batch.slice(0,101)});

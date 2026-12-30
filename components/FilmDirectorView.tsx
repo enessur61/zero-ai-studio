@@ -26,6 +26,7 @@ import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedTho
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { safeDraftForm, type DirectorDraftInput } from '../src/zero/memory/directorDrafts.ts';
 import { DirectorDraftPanel } from '../src/zero/workspace/DirectorDraftPanel.tsx';
+import { SeriesPlanPanel } from '../src/zero/workspace/SeriesPlanPanel.tsx';
 import { localPreviewVersion, rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
 import { useEffect, useId, useImperativeHandle, useMemo, useReducer, useRef, useState, type Ref } from 'react';
 import {
@@ -332,6 +333,7 @@ export function FilmDirectorView({
   const appliedOpenRequest = useRef<typeof openProjectRequest>(null);
   const restoredInitialCheckpoint = useRef(false);
   const [selectedSeriesId, setSelectedSeriesId] = useStudioDraft<string>('film-series', '');
+  const [plannedBrief,setPlannedBrief]=useState<{seriesId:string;revision:number}>();
   const [continuityDetail, setContinuityDetail] = useState<ContinuitySeriesDetail | null>(null);
   const [continuityLoading, setContinuityLoading] = useState(false);
   const [dramaturgyAiLoading, setDramaturgyAiLoading] = useState(false);
@@ -569,6 +571,7 @@ export function FilmDirectorView({
     setWorkspaceRun(false);
     setWorkspaceProjectId('');
     dispatchFilmProgress({ type: 'reset' });
+    setPlannedBrief(undefined);
     const form = restoreDirectorProjectForm(project);
     activeProjectIdRef.current = project.id;
     setActiveProjectId(project.id);
@@ -754,7 +757,7 @@ export function FilmDirectorView({
     setSavingSeriesBible(true);
     try {
       const updated = await apiRequest<{ series: ContinuitySeries }>('/api/continuity/series/' + continuityDetail.series.id, { method: 'PUT', body: JSON.stringify({ bible: seriesBibleDraft }) });
-      setContinuityDetail((current) => current ? { ...current, series: updated.series } : current);
+      setContinuityDetail((current) => current?.series.id===updated.series.id ? { ...current, series: updated.series } : current);
       setContinuitySeries((current) => current.map((series) => series.id === updated.series.id ? updated.series : series));
       setContinuityNotice('Serienbibel gespeichert.');
     } catch (err) { setContinuityNotice(err instanceof Error ? err.message : 'Serienbibel konnte nicht gespeichert werden.'); }
@@ -894,6 +897,7 @@ export function FilmDirectorView({
   };
   function openManualDraft(draft:DirectorDraftInput):boolean {
     if (productionAbortControllerRef.current || savingRoleTakeRef.current || savingGeminiVoice || videoShareInProgress) return false;
+    setPlannedBrief(undefined);
     const form = safeDraftForm(draft,characters.map(c=>c.id),continuitySeries.map(s=>s.id));
     setIdea(form.idea);
     setGenre(form.genre);
@@ -1635,6 +1639,8 @@ export function FilmDirectorView({
               sendAudioReferences,
               allowOwnServerCpuMp4,
               ...(selectedSeriesId ? { seriesId: selectedSeriesId } : {}),
+              ...(!workspace && !resumeProjectId && plannedBrief && selectedSeriesId===plannedBrief.seriesId
+                ? {planRevision:plannedBrief.revision} : {}),
             }),
             signal,
           });
@@ -2708,7 +2714,23 @@ export function FilmDirectorView({
                 className="w-full min-h-[44px] rounded-lg bg-white/[0.08] px-3 text-xs text-white disabled:opacity-40">{creatingSeries ? 'Wird angelegt…' : pilotFilm ? 'Serie mit Pilotfilm anlegen' : 'Anlegen'}</button>
             </div>
             {continuityLoading && <p className="text-[11px] text-slate-400">Lade Serienbibel und Kontinuität...</p>}
-            {continuityDetail && <div className="space-y-2 border-t border-white/[0.08] pt-3">
+            {continuityDetail && continuityDetail.series.id===selectedSeriesId && <div className="space-y-2 border-t border-white/[0.08] pt-3">
+              <SeriesPlanPanel key={selectedSeriesId} series={continuityDetail.series} projects={projects} preview={Boolean(previewVersion)}
+                disabled={directing || savingRoleTake || savingGeminiVoice || videoShareInProgress || creatingSeries || savingSeriesBible || Boolean(pendingSeriesProjectId)}
+                onSave={plan=>{
+                  setContinuityDetail(current=>current?.series.id===selectedSeriesId?{...current,series:{...current.series,plan}}:current);
+                  setContinuitySeries(rows=>rows.map(row=>row.id===selectedSeriesId?{...row,plan}:row));
+                }}
+                onProject={handleActiveProjectSelection}
+                onOpen={(idea,revision)=>{
+                  if(!continuitySeries.some(row=>row.id===selectedSeriesId))return false;
+                  const cast=/^(?:Besetzung\s*:|Dialog\s*\[)/imu.test(idea);
+                  if(!openManualDraft({idea,seriesId:selectedSeriesId,characterId:'',genre:continuityDetail.series.genre||genre,
+                    durationSec:targetDurationSec,narration:cast?'local-cast':'local'}))return false;
+                  setPlannedBrief({seriesId:selectedSeriesId,revision});
+                  document.getElementById(fieldId+'-idea')?.scrollIntoView?.({block:'center'});
+                  return true;
+                }}/>
               <label className="text-[11px] text-slate-400 block">Serienbibel · wird ZERO DIRECTOR als Kanon übergeben</label>
               <textarea rows={4} value={seriesBibleDraft} onChange={(event) => setSeriesBibleDraft(event.target.value)} placeholder="Weltregeln, Tonalität, zentrale Geheimnisse, Staffel- und Figurenbögen..." className="w-full bg-[#11151E] border border-white/[0.1] rounded-lg p-3 text-xs text-white" />
               <button type="button" onClick={handleSaveSeriesBible} disabled={savingSeriesBible} className="min-h-[38px] px-3 rounded-lg bg-[#2563EB] text-xs text-white disabled:opacity-50">{savingSeriesBible ? "Speichert..." : "Serienbibel speichern"}</button>

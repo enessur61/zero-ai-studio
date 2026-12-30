@@ -11,7 +11,7 @@ const compactLine = /^s(\d+)e(\d+)(?=$|[\s:,.·–—-])/iu;
 
 const linesOf = (idea: string) => idea.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
 
-function isEpisodeHeader(line: string): boolean {
+export function isEpisodeHeader(line: string): boolean {
   const header = line.normalize('NFKC');
   return seasonHeading.test(header) || episodeLine.test(header) || compactLine.test(header);
 }
@@ -44,7 +44,7 @@ export function withoutSeriesEpisodeHeaders(idea: string): string {
 
 /** Read structured numbering from the prompt header. Dialogue and plot
  * references to other episodes do not identify the episode being produced. */
-export function readSeriesEpisodeNumber(idea: string): SeriesEpisodeNumber | undefined {
+export function inspectSeriesEpisodeNumber(idea: string): SeriesEpisodeNumber | null | undefined {
   const header = linesOf(idea).slice(0, 4).map(line => line.normalize('NFKC'));
   let number: SeriesEpisodeNumber | undefined;
   for (const [index, line] of header.entries()) {
@@ -55,10 +55,14 @@ export function readSeriesEpisodeNumber(idea: string): SeriesEpisodeNumber | und
     if (!pair) continue;
     const next = { season: Number(pair[0]), episode: Number(pair[1]) };
     if (![next.season, next.episode].every(value => Number.isSafeInteger(value) && value > 0) ||
-      (number && compareSeriesEpisodes(number, next) !== 0)) return undefined;
+      (number && compareSeriesEpisodes(number, next) !== 0)) return null;
     number = next;
   }
   return number;
+}
+
+export function readSeriesEpisodeNumber(idea: string): SeriesEpisodeNumber | undefined {
+  return inspectSeriesEpisodeNumber(idea) ?? undefined;
 }
 
 export function compareSeriesEpisodes(a: SeriesEpisodeNumber, b: SeriesEpisodeNumber): number {

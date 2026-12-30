@@ -1,5 +1,7 @@
 import { admitDirectorScore, conflictsWithDirectorScore } from './server/directorScore.ts';
 import { planDirectorScore, SCORE_MODEL } from './src/zero/studio/directorScore.ts';
+import { currentPlanTarget } from './src/zero/memory/seriesPlan.ts';
+import { inspectSeriesEpisodeNumber } from './src/zero/memory/seriesEpisode.ts';
 import { admitLocalRecording, findSeriesRecording, validateLocalCastScenes } from './server/localCastArchive.ts';
 import { isLocalRoleTake, planLocalCast } from './src/zero/memory/localCast.ts';
 import { nextProjectUpdatedAt } from './lib/projectRevision.ts';
@@ -3025,6 +3027,13 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const seriesId = typeof req.body?.seriesId === 'string' ? req.body.seriesId.trim() : '';
     const series = seriesId ? continuityState.series.find(item => item.id === seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id, continuityState.series)) : undefined;
     if (seriesId && !series) return res.status(404).json({ error: 'Die ausgewählte Serie existiert nicht oder ist archiviert.' });
+    if (series && inspectSeriesEpisodeNumber(idea)===null) {
+      return res.status(400).json({error:'Die Folgenangabe ist ungültig oder widersprüchlich. Bitte genau eine Staffel und Folge verwenden.'});
+    }
+    if (req.body?.planRevision!==undefined &&
+        (!series || !currentPlanTarget(series,db.projects,idea,req.body.planRevision))) {
+      return res.status(409).json({error:'Der Folgenplan oder die nächste freie Folge hat sich geändert. Bitte die Serie neu laden.',code:'SERIES_PLAN_CHANGED'});
+    }
     const episode = series ? planDirectorSeriesEpisode(continuityState, series, db.projects, principal.id, idea) : undefined;
     if (episode?.duplicate) return res.status(409).json({ error: 'Diese Episode ist bereits gespeichert. Öffne das vorhandene Projekt zum Fortsetzen.', code: 'DUPLICATE_SERIES_EPISODE', projectId: episode.duplicate.id });
     if (episode?.target) {

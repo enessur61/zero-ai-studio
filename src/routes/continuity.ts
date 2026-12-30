@@ -8,6 +8,7 @@ import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { asyncRoute } from '../../server/asyncRoute.ts';
 import { emptyContinuityState } from '../types/continuity.ts';
+import { reviewSeriesPlan } from '../zero/memory/seriesPlan.ts';
 import type { ContinuityEvent, ContinuityState, DramaturgyDecision } from '../types/continuity.ts';
 import { assertNoFutureKnowledge, createSceneVersion, eventKnowledgeConflicts, validateContinuityState, findSeriesSourceEvent } from '../../server/continuity.ts';
 import { detectSemanticContinuityConflicts } from '../../server/filmDirection.ts';
@@ -79,6 +80,27 @@ export function createContinuityRouter(store:Store) {
    res.status(201).json({series:item});
  }));
  router.get('/series/:seriesId',asyncRoute(async(req,res)=>{const principal=getZeroPrincipal(res.locals);if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});const db=await store.loadDb();const c=ensure(db);const series=c.series.find(x=>x.id===req.params.seriesId&&ownsSeries(x,db.projects,principal.id,db.continuity?.series??[]));if(!series)return res.status(404).json({error:'Serie nicht gefunden.'});const knowledge=c.knowledge.filter(x=>x.seriesId===series.id);const events=c.events.filter(x=>x.seriesId===series.id);const storySupervisor=buildStorySupervisorReport(c,series.id,db.projects,ownedCharacters(db.characters,principal.id));res.json({series,knowledge,relationships:c.relationships.filter(x=>x.seriesId===series.id),locations:c.locations.filter(x=>x.seriesId===series.id),events,sceneVersions:c.sceneVersions.filter(x=>x.seriesId===series.id),conflicts:eventKnowledgeConflicts(events,knowledge),semanticConflicts:detectSemanticContinuityConflicts(c,series.id,ownedCharacters(db.characters,principal.id)),storySupervisor});}));
+ router.put('/series/:seriesId/plan',asyncRoute(async(req,res)=>{
+   const principal=getZeroPrincipal(res.locals);
+   if(!principal)return res.status(401).json({error:'Anmeldung erforderlich.'});
+   const db=await store.loadDb();
+   const c=ensure(db);
+   const index=c.series.findIndex(item=>item.id===req.params.seriesId && !item.archivedAt &&
+     ownsSeries(item,db.projects,principal.id,c.series));
+   if(index<0)return res.status(404).json({error:'Serie nicht gefunden.'});
+   const previous=c.series[index];
+   const result=reviewSeriesPlan(previous,db.projects,req.body);
+   if(result.status!==200)return res.status(result.status).json({error:result.error});
+   const next={...previous,plan:result.plan,updatedAt:new Date().toISOString()};
+   c.series[index]=next;
+   try { await store.saveDb(db); }
+   catch(error) {
+     // The embedded file preview can share the loaded object across requests.
+     if(c.series[index]===next)c.series[index]=previous;
+     throw error;
+   }
+   res.json({seriesId:next.id,plan:next.plan});
+ }));
  router.put('/series/:seriesId',asyncRoute(async(req,res)=>{
    const principal=getZeroPrincipal(res.locals);
    if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});

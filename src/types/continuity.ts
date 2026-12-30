@@ -1,3 +1,5 @@
+import type { SeriesPlan } from '../zero/memory/seriesPlan.ts';
+
 /** Local casting decisions only. This record never claims an audio comparison. */
 export interface SeriesVoiceContinuity {
   voices: string[];
@@ -6,6 +8,8 @@ export interface SeriesVoiceContinuity {
 }
 
 export interface ContinuitySeries {
+  /** Private writing plans. Future beats never become canon automatically. */
+  plan?: SeriesPlan;
   ownerId?: string;
   id: string; title: string; logline: string; genre: string; bible: string;
   projectIds: string[]; createdAt: string; updatedAt: string; archivedAt?: string;
