@@ -1,16 +1,16 @@
-# ZERO AI Studio · Die 98 Ziele nach dem zweiten Schnitt
+# ZERO AI Studio · Die 98 Ziele mit japanischer Anime-Regie
 
-30. Dezember 2026 · Geprüfter Produktcode `ed681ffeed6cbcb204a8b4eca0dc966387be6bc7`
+30. Dezember 2026 · Geprüfter Produktcode `1fabfdf9df8a90db70c3183acb2c0d9c881d99d7`
 
-**40 Ziele sind im angegebenen Umfang erfüllt, 58 teilweise umgesetzt.** Bei 44 Zielen ändert sich die Begründung oder die Grenze der Prüfung. Die Einstufungen der [vorherigen Prüfung](zero-master-98-stand-20261230.md) bleiben bestehen. Die 98 Punkte stammen unverändert aus den Abschnitten 2 bis 11 des [Masterplans](../../ZERO_MASTER_PLAN.md). Die sieben phasenübergreifenden Abnahmen V24 bis V30 stehen im [Entwicklungsprotokoll](../../ZERO_PROGRESS.md).
+**40 Ziele sind im angegebenen Umfang erfüllt, 58 teilweise umgesetzt.** Bei 59 Zielen ändert sich die Begründung oder die Grenze der Prüfung. Die Einstufungen der [vorherigen Prüfung](zero-master-98-stand-20261230.md) bleiben bestehen. Die 98 Punkte stammen unverändert aus den Abschnitten 2 bis 11 des [Masterplans](../../ZERO_MASTER_PLAN.md). Die sieben phasenübergreifenden Abnahmen V24 bis V30 stehen im [Entwicklungsprotokoll](../../ZERO_PROGRESS.md).
 
-Für jeden Punkt nennt die Liste den Befund, den noch offenen Nachweis oder die Grenze des Tests, die Fundstellen und die ausgeführten Tests. Die Verweise betreffen 126 Implementierungsdateien und 129 Testdateien dieses Stands. Die Tests belegen die genannten Teilfunktionen. Qualitätsurteile über natürliche Sprache, freie Kamerabewegungen und einen vollständigen iPhone-Durchlauf bleiben gesonderte Abnahmen.
+Für jeden Punkt nennt die Liste den Befund, den noch offenen Nachweis oder die Grenze des Tests, die Fundstellen und die ausgeführten Tests. Die Verweise betreffen 138 Implementierungsdateien und 135 Testdateien dieses Stands. Die Tests belegen die genannten Teilfunktionen. Qualitätsurteile über natürliche Sprache, freie Kamerabewegungen und einen vollständigen iPhone-Durchlauf bleiben gesonderte Abnahmen.
 
 ## Schwerpunkte
 
-- **Punkte 10–14 und 17.** Die beiden 80-Sekunden-Filme haben 3D-Dialoge und eine Übergabe der Laterne. Ein lokal trainiertes Netz berechnet Licht am Himmel und auf dem Wasser. Figur und Kamera sind prozedural.
-- **Punkte 20–38 und 83–84.** Beide Browser bestätigten 35 Sprechzeilen und 27 Rollenbilder. Von 90 Stichproben zur Mundöffnung von Jaro waren 86 eindeutig passend. Vier blieben unklar. Eine getrennte Messung ergab dieselbe Zahl. Für jede dieser Stellen lassen sich das Messbild und seine vier Nachbarbilder prüfen.
-- **Punkte 48, 85 und 94–98.** Das erste kleine Video zeigte bei 54,54 Sekunden noch den vorherigen Untertitel. Der neue Schnitt schützt die Wechsel. Die Einzelprüfung fand bei den beiden neuen Kopien für alle 3.840 Bilder den erwarteten Textbereich oder die vorgesehene Lücke.
+- **Punkte 10–14, 17 und 62.** Für eine eigene japanische Anime-Geschichte liegen acht Einstellungen, Figurenmerkmale, Licht und Bildregie vor. Das Studio kann eigene Zeichnungen mit einem Hintergrund zu einem stummen H.264-Clip von bis zu zehn Sekunden zusammensetzen. In WebKit und Chromium wurden 584 Bilder aus acht Exporten unabhängig kontrolliert. Für die automatische Erzeugung einer ganzen Anime-Folge fehlt ein freigegebener Lauf und die visuelle Abnahme.
+- **Punkte 20–38 und 83–84.** Beide Browser bestätigten 35 Sprechzeilen und 27 Rollenbilder in zwei 3D-Testfilmen. Bei Jaro passten 86 von 90 Öffnungen und 41 von 43 Formvergleichen. Bei Ida passten neun von zehn Prüfungen im lauten Abschnitt und vier von sechs in der Pause. Neun Stellen bleiben insgesamt unklar. Ein weiterer technischer Test mit Mira und Ben deckt acht Zeilen mit zwei anderen Stimmen ab. Die Prüfung zeigt Ausschnitte an. Eine automatische Reparatur gibt es noch nicht.
+- **Punkte 48, 85 und 94–98.** Der neue Schnitt schützt Untertitelwechsel beim Verkleinern passender Exporte. Eine getrennte Prüfung verglich die Schrift in 4.704 Einzelbildern dreier verkleinerter Testfilme mit den zugehörigen Originalen. 2.730 Bilder enthielten Text und 1.974 lagen in vorgesehenen Lücken. Das ist eine Kontrolle der Bildform. Der Wortlaut wurde dabei nicht per Texterkennung geprüft.
 
 ## Übersicht
 
@@ -28,15 +28,15 @@ Für jeden Punkt nennt die Liste den Befund, den noch offenen Nachweis oder die 
 | Produktion und Export | 7 | 4 | 11 |
 | **Alle** | **40** | **58** | **98** |
 
-SHA-256 der kompakten JSON-Liste in `Pruefung/Aktuell/ZERO-98-Dialoge.json` im Quellpaket ist `f8a6e4d374f31b90759589831e68c751a3a3f53cc4f0358733327db4c43e49e6`.
+SHA-256 der kompakten JSON-Liste in `Pruefung/Aktuell/ZERO-98-Dialoge.json` im Quellpaket ist `e85465ff9e7df11fca0ee826f2605317ad6096a19039374ab8558097453e1442`.
 
 ## Modellauswahl
 
 ### 01 · Automatische Erkennung von Aufgabe, Stil, Komplexität und Qualitätsanforderungen.
 
-**Teilweise** · [Masterplan, Z. 17](../../ZERO_MASTER_PLAN.md#L17)
+**Teilweise** · Neuer Beleg · [Masterplan, Z. 17](../../ZERO_MASTER_PLAN.md#L17)
 
-ZERO erkennt Textaufgaben, Medienwünsche, Stile und explizite Auflösungswünsche. Kurze Grüße haben eine eigene Klasse.
+ZERO erkennt Textaufgaben, Medienwünsche, Stile und explizite Auflösungswünsche. Kurze Grüße haben eine eigene Klasse. „Hochwertige selbstgemachte japanische Animes“ führt zur Filmregie. Ausgeschlossene Stile bleiben gesperrt.
 
 **Offen**
 
@@ -44,17 +44,17 @@ Eine belastbare gemeinsame Bewertung von Komplexität und Qualitätsbedarf über
 
 **Code**
 
-`lib/intelligentModelRouter.ts` Z. 6–19, `lib/productionSpecification.ts` Z. 140–155, `src/zero/intelligence/goalRouter.ts` Z. 45–75
+`lib/intelligentModelRouter.ts` Z. 6–19, `lib/productionSpecification.ts` Z. 145–164, `src/zero/intelligence/goalRouter.ts` Z. 46–83, `src/zero/intelligence/goalRouter.ts` Z. 21–79, `src/zero/compiler/cinematicShots.ts` Z. 104–141
 
 **Tests**
 
-`tests/intelligentModelRouter.test.ts`, `tests/productionSpecification.test.ts`
+`tests/intelligentModelRouter.test.ts`, `tests/productionSpecification.test.ts`, `tests/zeroArchitecture.test.ts`, `tests/cinematicShots.test.ts`
 
 ### 02 · Automatische Modellwahl unmittelbar beim Erstellen, Senden oder Produzieren.
 
-**Teilweise** · [Masterplan, Z. 18](../../ZERO_MASTER_PLAN.md#L18)
+**Teilweise** · Neuer Beleg · [Masterplan, Z. 18](../../ZERO_MASTER_PLAN.md#L18)
 
-Der Chat wählt beim Senden, der Director vor dem Produktionsstart. Beide prüfen verfügbare Kandidaten.
+Der Chat wählt beim Senden, der Director vor dem Produktionsstart. Beide prüfen verfügbare Kandidaten. Bei neuen Querformatprojekten ist das Anforderungsformat Teil der Modellauswahl.
 
 **Offen**
 
@@ -62,17 +62,17 @@ Die automatische Wahl ist nicht für jede Erstellungsart mit einem tatsächlich 
 
 **Code**
 
-`server.ts` Z. 1531–1537, `components/FilmDirectorView.tsx` Z. 1250–1266, `server/zeroRouter.ts` Z. 27–62
+`server.ts` Z. 1532–1538, `components/FilmDirectorView.tsx` Z. 1283–1299, `server/zeroRouter.ts` Z. 27–62, `lib/zeroGpuContracts.ts` Z. 14–33
 
 **Tests**
 
-`tests/zeroRouter.test.ts`, `tests/filmMediaRouter.test.mjs`
+`tests/zeroRouter.test.ts`, `tests/filmMediaRouter.test.mjs`, `tests/zeroGpuContracts.test.ts`
 
 ### 03 · Unterstützung für Chat, Recherche, Programmierung, Drehbuch, Bilder, Video, Animation, Stimmen, Musik und Export.
 
-**Teilweise** · [Masterplan, Z. 19](../../ZERO_MASTER_PLAN.md#L19)
+**Teilweise** · Neuer Beleg · [Masterplan, Z. 19](../../ZERO_MASTER_PLAN.md#L19)
 
-Der Router trennt Text-, Medien- und Filmziele. Der Filmplan führt auch Musik, Animation und Export als Schritte.
+Der Router trennt Text-, Medien- und Filmziele. Der Filmplan führt auch Musik, Animation und Export als Schritte. Die neue Einzelbildanimation erzeugt aus eigenen Zeichnungen lokal eine geprüfte MP4.
 
 **Offen**
 
@@ -80,11 +80,11 @@ Für alle zehn Einsatzarten fehlt der durchgängige Nachweis der jeweils passend
 
 **Code**
 
-`src/zero/intelligence/goalRouter.ts` Z. 45–75, `server/zeroRouter.ts` Z. 66–118, `src/zero/compiler/infinityProductionPlan.ts` Z. 70–97
+`src/zero/intelligence/goalRouter.ts` Z. 46–83, `server/zeroRouter.ts` Z. 66–118, `src/zero/compiler/infinityProductionPlan.ts` Z. 70–97, `src/zero/workspace/CelAnimationPanel.tsx` Z. 161–288, `src/zero/studio/celMovie.ts` Z. 71–126
 
 **Tests**
 
-`tests/infinityProductionPlan.test.ts`, `tests/zeroWorkspaceGoal.integration.test.mjs`
+`tests/infinityProductionPlan.test.ts`, `tests/zeroWorkspaceGoal.integration.test.mjs`, `tests/celAnimation.test.ts`
 
 ### 04 · Intelligente Kombination mehrerer spezialisierter Modelle.
 
@@ -98,7 +98,7 @@ Die gemeinsame Auswahl und Ausführung mehrerer großer Modelle unter bestätigt
 
 **Code**
 
-`src/zero/intelligence/filmMediaRouter.ts` Z. 107–154, `components/FilmDirectorView.tsx` Z. 1726–1742, `server/studioPiper.ts` Z. 54–99, `src/zero/studio/speechSpectrum.ts` Z. 83–136, `src/zero/studio/coastalLight.ts` Z. 41–146
+`src/zero/intelligence/filmMediaRouter.ts` Z. 107–154, `components/FilmDirectorView.tsx` Z. 1759–1775, `server/studioPiper.ts` Z. 54–99, `src/zero/studio/speechSpectrum.ts` Z. 83–136, `src/zero/studio/coastalLight.ts` Z. 41–146
 
 **Tests**
 
@@ -108,7 +108,7 @@ Die gemeinsame Auswahl und Ausführung mehrerer großer Modelle unter bestätigt
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 21](../../ZERO_MASTER_PLAN.md#L21)
 
-Die Auswahl prüft Freigaben, Laufzeitmeldungen, das Tagesbudget und die verfügbare GPU-Zeit. Die deutsche Piper-Stimme startet in der privaten Vorschau nur mit bestätigter Modell- und Konfigurationsdatei.
+Die Auswahl prüft Freigaben, Laufzeitmeldungen, das Tagesbudget und die verfügbare GPU-Zeit. Die öffentlichen Angaben und Schnittstellen von LTX 2.3, LTX 2.5, LTX 2.5 Audio und Qwen3-TTS passten beim Abruf. Ein persönliches Gratis-Kontingent für Inferenz wurde nicht nachgewiesen.
 
 **Offen**
 
@@ -116,11 +116,11 @@ Ein Gerätetest für die nötige Leistung und Kompatibilität aller angebotenen 
 
 **Code**
 
-`src/zero/core/modelEligibility.ts` Z. 14–50, `server/modelActivationPolicy.ts` Z. 200–215, `lib/zeroGpuReadiness.ts` Z. 188–230, `server/studioPiper.ts` Z. 16–49, `server/studioPiperWorker.mjs` Z. 21–65
+`src/zero/core/modelEligibility.ts` Z. 14–50, `server/modelActivationPolicy.ts` Z. 200–215, `lib/zeroGpuReadiness.ts` Z. 212–254, `server/studioPiper.ts` Z. 16–49, `server/studioPiperWorker.mjs` Z. 21–65, `lib/zeroGpuContracts.ts` Z. 14–32
 
 **Tests**
 
-`tests/modelActivationPolicy.test.ts`, `tests/zeroGpuReadiness.test.mjs`, `tests/studioPiper.test.ts`
+`tests/modelActivationPolicy.test.ts`, `tests/zeroGpuReadiness.test.mjs`, `tests/studioPiper.test.ts`, `tests/zeroGpuContracts.test.ts`
 
 ### 06 · Kontrollierte kostenlose Modellalternativen bei Ausfällen.
 
@@ -152,7 +152,7 @@ Eine blockierte Ressource kann den Start weiterhin verhindern.
 
 **Code**
 
-`server/zeroRouter.ts` Z. 27–54, `components/FilmDirectorView.tsx` Z. 1250–1266, `src/zero/intelligence/filmMediaRouter.ts` Z. 73–99
+`server/zeroRouter.ts` Z. 27–54, `components/FilmDirectorView.tsx` Z. 1283–1299, `src/zero/intelligence/filmMediaRouter.ts` Z. 73–99
 
 **Tests**
 
@@ -162,7 +162,7 @@ Eine blockierte Ressource kann den Start weiterhin verhindern.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 24](../../ZERO_MASTER_PLAN.md#L24)
 
-Explizite Anforderungen an Dialog, Einzelstimmen und Bildformat begrenzen die Ersatzwahl. Die kleine Filmkopie behält die AAC-Pakete. Das Studio kann Original und Kopie bei jedem Untertitelwechsel vergleichen.
+Explizite Anforderungen an Dialog, Einzelstimmen und Bildformat begrenzen die Ersatzwahl. Anime und ausdrücklich hochwertige Filme starten ohne passenden Produktionsweg keinen stillen Storyboard-Ersatz. Japanische Sprachausgabe wird als nicht unterstützt gemeldet.
 
 **Offen**
 
@@ -170,11 +170,11 @@ Ein Vergleich der sichtbaren und hörbaren Qualität vor und nach jedem Wechsel 
 
 **Code**
 
-`lib/directorModelRouter.ts` Z. 36–67, `src/zero/intelligence/filmMediaRouter.ts` Z. 51–65, `lib/productionSpecification.ts` Z. 140–155, `src/zero/studio/compactMp4.ts` Z. 58–172, `src/zero/studio/compareCaptions.ts` Z. 40–135
+`lib/directorModelRouter.ts` Z. 36–67, `src/zero/intelligence/filmMediaRouter.ts` Z. 51–65, `lib/productionSpecification.ts` Z. 145–164, `src/zero/studio/compactMp4.ts` Z. 58–172, `src/zero/studio/compareCaptions.ts` Z. 40–135, `src/zero/compiler/cinematicShots.ts` Z. 104–120, `lib/productionSpecification.ts` Z. 138–163
 
 **Tests**
 
-`tests/directorModelRouter.test.ts`, `tests/filmMediaRouter.test.mjs`, `tests/compareCaptions.test.ts`, `tests/captionReview.integration.test.mjs`
+`tests/directorModelRouter.test.ts`, `tests/filmMediaRouter.test.mjs`, `tests/compareCaptions.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/cinematicShots.test.ts`, `tests/productionSpecification.test.ts`
 
 ### 09 · Strikte 0-Euro-Kostensperre.
 
@@ -200,25 +200,25 @@ Die Sperre im Code ist geprüft. Tarife und Freikontingente müssen bei Nutzung 
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 31](../../ZERO_MASTER_PLAN.md#L31)
 
-In zwei Filmen bewegen sich Figuren, Kamera und Laterne in einer berechneten 3D-Szene. Ein selbst trainiertes kleines Netz zeichnet Licht auf Himmel und Wasser.
+Eigene Zeichnungen werden in der vorgegebenen Bildfolge mit 24 Bildern pro Sekunde ausgegeben. In zwei 3D-Testfilmen berechnet ein lokales Netz Himmel und Wasser. Acht Anime-Einstellungen wurden bis zur Modellanfrage vorbereitet.
 
 **Offen**
 
-Die Figuren und ihre Bewegungen sind prozedural. Frei beschriebene Szenen sind noch nicht vollständig mit einem Videomodell erzeugt und abgenommen.
+Die handgezeichnete Bildfolge und die prozeduralen Filme belegen keine freie neuronale Szenengenerierung. Für die vollständige Anime-Folge fehlt eine freigegebene, kostenlose Inferenz.
 
 **Code**
 
-`lib/zeroGpuVideo.ts` Z. 31–82, `components/FilmDirectorView.tsx` Z. 2250–2263, `lib/narrativeScene3d.ts` Z. 161–181, `src/zero/studio/coastalLight.ts` Z. 41–146, `lib/narrativeScene3d.ts` Z. 313–470
+`lib/zeroGpuVideo.ts` Z. 31–84, `components/FilmDirectorView.tsx` Z. 2284–2300, `lib/narrativeScene3d.ts` Z. 161–181, `src/zero/studio/coastalLight.ts` Z. 41–146, `lib/narrativeScene3d.ts` Z. 313–470, `src/zero/studio/celMovie.ts` Z. 70–126, `src/zero/compiler/cinematicShots.ts` Z. 84–113
 
 **Tests**
 
-`tests/zeroGpuVideo.test.ts`, `tests/narrativeScene3d.test.ts`, `tests/coastalLight.test.ts`, `tests/facialPerformance.test.ts`
+`tests/zeroGpuVideo.test.ts`, `tests/narrativeScene3d.test.ts`, `tests/coastalLight.test.ts`, `tests/facialPerformance.test.ts`, `tests/celAnimation.test.ts`, `tests/cinematicShots.test.ts`
 
 ### 11 · Natürliche Körperbewegungen, Gestik und Gesichtsausdrücke.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 32](../../ZERO_MASTER_PLAN.md#L32)
 
-Blick, Lider, Brauen, Kiefer und Lippen reagieren auf Sprache. Hände und Finger folgen der Übergabe einer Laterne in beiden Richtungen.
+Körperpose, Blick, Blinzeln und Reaktionen werden über die Zeit verändert. Der Zeichner legt jede Pose und ihre Dauer selbst fest. Die Regie unterscheidet beim Anime unter anderem Reaktion, Anlauf und Landung.
 
 **Offen**
 
@@ -226,11 +226,11 @@ Natürlichkeit von Mimik und Gestik bei freien Dialogen und Ganzkörperbewegunge
 
 **Code**
 
-`lib/narrativeScene3d.ts` Z. 328–354, `lib/actorFaceTrack.mjs` Z. 30–49, `lib/actorMotionTrack.mjs` Z. 70–94, `src/zero/studio/facialPerformance.ts` Z. 14–89, `src/zero/studio/facialPerformance.ts` Z. 90–218
+`lib/narrativeScene3d.ts` Z. 328–354, `lib/actorFaceTrack.mjs` Z. 30–49, `lib/actorMotionTrack.mjs` Z. 70–94, `src/zero/studio/facialPerformance.ts` Z. 14–89, `src/zero/studio/facialPerformance.ts` Z. 90–218, `src/zero/studio/celAnimation.ts` Z. 10–27
 
 **Tests**
 
-`tests/narrativeFaceMotion.test.ts`, `tests/advancedMotionMedia.test.mjs`, `tests/facialPerformance.test.ts`, `tests/stageLantern.test.ts`
+`tests/narrativeFaceMotion.test.ts`, `tests/advancedMotionMedia.test.mjs`, `tests/facialPerformance.test.ts`, `tests/stageLantern.test.ts`, `tests/celAnimation.test.ts`
 
 ### 12 · Physikalisch glaubwürdige Bewegungen.
 
@@ -254,7 +254,7 @@ Gewichtsverlagerung, Kollisionen und Kontakte für beliebige Figuren und Requisi
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 34](../../ZERO_MASTER_PLAN.md#L34)
 
-Die Kamera bleibt im Dialog auf einer Seite der Achse. Auch bei verkürzten Sprechpausen folgt sie den beiden sichtbaren Rollen. In zwei Folgen passten 27 ausgewählte Ansichten von Kopf und Körper zur vorgesehenen Rolle.
+Die Kamera bleibt im Dialog auf einer Seite der Achse. Auch bei verkürzten Sprechpausen folgt sie den beiden sichtbaren Rollen. Der Anime-Plan unterscheidet Totale, Reaktion, Detail und Action. Die Kamera kann bei einer gehaltenen Pose stillstehen.
 
 **Offen**
 
@@ -262,17 +262,17 @@ Die filmische Qualität der Komposition über freie Szenenfolgen braucht eine Si
 
 **Code**
 
-`src/zero/studio/dialogueCamera.ts` Z. 13–76, `lib/localVideoCompositor.ts` Z. 812–852, `lib/narrativeScene3d.ts` Z. 324–366, `src/zero/studio/dialogueContinuity.ts` Z. 58–103
+`src/zero/studio/dialogueCamera.ts` Z. 13–76, `lib/localVideoCompositor.ts` Z. 812–852, `lib/narrativeScene3d.ts` Z. 324–366, `src/zero/studio/dialogueContinuity.ts` Z. 58–103, `src/zero/compiler/cinematicShots.ts` Z. 56–103, `src/zero/compiler/shotDesign.ts` Z. 15–36
 
 **Tests**
 
-`tests/castFitClock.test.mjs`, `tests/narrativeScene3d.test.ts`, `tests/dialogueContinuity.test.ts`
+`tests/castFitClock.test.mjs`, `tests/narrativeScene3d.test.ts`, `tests/dialogueContinuity.test.ts`, `tests/cinematicShots.test.ts`
 
 ### 14 · Filmische Beleuchtung und hochwertige visuelle Details.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 35](../../ZERO_MASTER_PLAN.md#L35)
 
-Ort und Tageszeit steuern Lichtfarbe, Richtung, Schatten und Hintergrund. Bei 16.384 zurückgehaltenen Lichtstrahlen betrug der mittlere absolute Farbfehler des Küstenmodells 2,146 auf der Skala von 0 bis 255.
+Ort und Tageszeit steuern Lichtfarbe, Richtung, Schatten und Hintergrund. Die Anime-Regie übernimmt das Abendlicht bis zur ausdrücklich genannten Nacht. Für Wasser und Himmel der älteren 3D-Szenen ist ein getrenntes lokales Lichtmodell vorhanden.
 
 **Offen**
 
@@ -280,17 +280,17 @@ Detailtreue, Materialien und konsistente Beleuchtung bei allen Stilen sind offen
 
 **Code**
 
-`lib/narrativeScene3d.ts` Z. 161–177, `lib/narrativeScene3d.ts` Z. 474–496, `lib/stageLandscape.ts` Z. 9–57, `src/zero/studio/coastalLight.ts` Z. 41–146
+`lib/narrativeScene3d.ts` Z. 161–177, `lib/narrativeScene3d.ts` Z. 474–496, `lib/stageLandscape.ts` Z. 9–57, `src/zero/studio/coastalLight.ts` Z. 41–146, `src/zero/compiler/cinematicShots.ts` Z. 58–82
 
 **Tests**
 
-`tests/narrativeScene3d.test.ts`, `tests/coastalLight.test.ts`
+`tests/narrativeScene3d.test.ts`, `tests/coastalLight.test.ts`, `tests/cinematicShots.test.ts`
 
 ### 15 · Automatische Bewegungs- und Kameraprompts.
 
-**Erfüllt** · [Masterplan, Z. 36](../../ZERO_MASTER_PLAN.md#L36)
+**Erfüllt** · Neuer Beleg · [Masterplan, Z. 36](../../ZERO_MASTER_PLAN.md#L36)
 
-Die Regie ergänzt Kamerahinweise. Das Studio verbindet sie mit Bewegung, Ort und Referenz und schützt die erforderliche Anweisung vor Kürzung.
+Die Regie ergänzt Kamerahinweise. Das Studio verbindet sie mit Bewegung, Ort und Referenz und schützt die erforderliche Anweisung vor Kürzung. Alle acht Anime-Anfragen enthielten die geplante Aktion und die passende Bewegungsregie. Keine Anfrage wurde versandt.
 
 **Geltungsbereich**
 
@@ -298,17 +298,17 @@ Die geprüfte Funktion ist die Erstellung der Anweisungen. Das Ergebnis des Vide
 
 **Code**
 
-`server.ts` Z. 3237–3247, `lib/directorMotionPrompt.ts` Z. 20–29, `lib/directorMotionPrompt.ts` Z. 57–90, `components/FilmDirectorView.tsx` Z. 1913–1924
+`server.ts` Z. 3251–3267, `lib/directorMotionPrompt.ts` Z. 20–29, `lib/directorMotionPrompt.ts` Z. 57–102, `components/FilmDirectorView.tsx` Z. 1946–1957, `src/zero/compiler/cinematicShots.ts` Z. 43–103, `lib/directorMotionPrompt.ts` Z. 64–94
 
 **Tests**
 
-`tests/sceneClipContinuity.test.ts`, `tests/filmDirectorProduction.test.ts`
+`tests/sceneClipContinuity.test.ts`, `tests/filmDirectorProduction.test.ts`, `tests/cinematicShots.test.ts`
 
 ### 16 · Endframe-zu-Startframe-Kontinuität.
 
-**Teilweise** · [Masterplan, Z. 37](../../ZERO_MASTER_PLAN.md#L37)
+**Teilweise** · Neuer Beleg · [Masterplan, Z. 37](../../ZERO_MASTER_PLAN.md#L37)
 
-Bei gleicher Besetzung, gleichem Ort, gleicher Tageszeit und passendem Stil kann das letzte nutzbare Bild den nächsten Clip starten.
+Bei gleicher Besetzung, gleichem Ort, gleicher Tageszeit und passendem Stil kann das letzte nutzbare Bild den nächsten Clip starten. Beim Anschluss mit einem Referenzbild bleiben Identitätsvorgabe und Handlung im Modelltext erhalten.
 
 **Offen**
 
@@ -316,17 +316,17 @@ Der tatsächliche Bildanschluss über mehrere neu generierte Clips ist visuell u
 
 **Code**
 
-`lib/sceneClipContinuity.ts` Z. 21–30, `lib/sceneClipContinuity.ts` Z. 78–141, `lib/directorClipReference.ts` Z. 245–269
+`lib/sceneClipContinuity.ts` Z. 21–30, `lib/sceneClipContinuity.ts` Z. 78–141, `lib/directorClipReference.ts` Z. 245–269, `lib/directorMotionPrompt.ts` Z. 56–93
 
 **Tests**
 
-`tests/sceneClipContinuity.test.ts`
+`tests/sceneClipContinuity.test.ts`, `tests/cinematicShots.test.ts`
 
 ### 17 · Konsistente Figuren, Kleidung, Umgebungen und Perspektiven.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 38](../../ZERO_MASTER_PLAN.md#L38)
 
-Das Studio verknüpft Serienrollen mit Referenzen. In 27 von 27 Stichproben beider fertigen Folgen passten Kopf und Körper zur Rolle. Es erkannte 26 von 27 bewusst vertauschten Zuordnungen. Eine blieb unklar.
+Figurenreferenzen, Kostümmerkmale und passende vorherige Einstellungen fließen ein. Zwei Testfolgen verwendeten dieselben Rollen. Eine gemeinsame Liste bindet sichtbare Figuren und Requisiten an die Einstellungen. Namen nur im Dialog zählen nicht als Auftritt.
 
 **Offen**
 
@@ -334,11 +334,11 @@ Wechselnde Kleidung, Ortswechsel und freie Kamerawinkel sind außerhalb dieser b
 
 **Code**
 
-`lib/directorClipReference.ts` Z. 171–222, `lib/narrativeScene3d.ts` Z. 324–370, `lib/sceneClipContinuity.ts` Z. 21–40, `src/zero/studio/dialogueContinuity.ts` Z. 20–103, `src/zero/memory/seriesRoles.ts` Z. 17–106
+`lib/directorClipReference.ts` Z. 171–222, `lib/narrativeScene3d.ts` Z. 324–370, `lib/sceneClipContinuity.ts` Z. 21–40, `src/zero/studio/dialogueContinuity.ts` Z. 20–103, `src/zero/memory/seriesRoles.ts` Z. 17–106, `src/zero/compiler/shotDesign.ts` Z. 36–77, `server/authoredFilmDraft.ts` Z. 45–93
 
 **Tests**
 
-`tests/sceneClipContinuity.test.ts`, `tests/ensembleRenderer.test.mjs`, `tests/dialogueContinuity.test.ts`, `tests/seriesRoles.test.ts`
+`tests/sceneClipContinuity.test.ts`, `tests/ensembleRenderer.test.mjs`, `tests/dialogueContinuity.test.ts`, `tests/seriesRoles.test.ts`, `tests/cinematicShots.test.ts`
 
 ### 18 · Automatische Szenenaufteilung entsprechend den Modellgrenzen.
 
@@ -352,7 +352,7 @@ Die Freigabe gilt für den integrierten LTX-Modus. Unvereinbare feste Nutzervorg
 
 **Code**
 
-`server.ts` Z. 3005–3013, `server/filmDirectorProduction.ts` Z. 8–12, `lib/fullSceneProduction.ts` Z. 19–41
+`server.ts` Z. 3009–3017, `server/filmDirectorProduction.ts` Z. 8–12, `lib/fullSceneProduction.ts` Z. 19–41
 
 **Tests**
 
@@ -360,9 +360,9 @@ Die Freigabe gilt für den integrierten LTX-Modus. Unvereinbare feste Nutzervorg
 
 ### 19 · Intelligente Kombination verfügbarer kostenloser Video- und Animationsmodelle.
 
-**Teilweise** · [Masterplan, Z. 40](../../ZERO_MASTER_PLAN.md#L40)
+**Teilweise** · Neuer Beleg · [Masterplan, Z. 40](../../ZERO_MASTER_PLAN.md#L40)
 
-Normale und sprachgeführte Clips erhalten je nach Dialog und Referenz eigene Modellanforderungen.
+Normale und sprachgeführte Clips erhalten je nach Dialog und Referenz eigene Modellanforderungen. Die Anfragen für Querformat berücksichtigen die unterschiedlichen Eingaben der LTX-Varianten. Eigene Zeichnungen können separat ohne externes Modell animiert werden.
 
 **Offen**
 
@@ -370,11 +370,11 @@ Eine gemischte Produktion mit verifizierten kostenlosen Videomodellen und vollst
 
 **Code**
 
-`src/zero/intelligence/filmMediaRouter.ts` Z. 124–154, `src/zero/intelligence/filmMediaRouter.ts` Z. 177–210, `lib/directorModelRouter.ts` Z. 36–67
+`src/zero/intelligence/filmMediaRouter.ts` Z. 124–154, `src/zero/intelligence/filmMediaRouter.ts` Z. 177–210, `lib/directorModelRouter.ts` Z. 36–67, `lib/zeroGpuContracts.ts` Z. 14–33
 
 **Tests**
 
-`tests/newFilmVideoRoutes.test.mjs`, `tests/directorModelRouter.test.ts`
+`tests/newFilmVideoRoutes.test.mjs`, `tests/directorModelRouter.test.ts`, `tests/zeroGpuContracts.test.ts`
 
 ## Stimmen
 
@@ -382,25 +382,25 @@ Eine gemischte Produktion mit verifizierten kostenlosen Videomodellen und vollst
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 48](../../ZERO_MASTER_PLAN.md#L48)
 
-Jaro spricht in zwei vollständigen Folgen mit dem vorhandenen deutschen Piper-Modell Thorsten. Ida und der Erzähler haben getrennte eSpeak-NG-Stimmen.
+Jaro spricht mit dem deutschen Piper-Modell Thorsten. Die beiden weiteren Stimmen der Küstenfolgen und die Rollen Mira und Ben verwenden eSpeak NG. Alle 43 Sprechzeilen wurden im fertigen Filmton gemessen.
 
 **Offen**
 
-Die Natürlichkeit und Verständlichkeit der drei Stimmen brauchen eine Hörabnahme. Weitere freigegebene neuronale Stimmen fehlen.
+Die Natürlichkeit und Verständlichkeit brauchen eine Hörabnahme. Weitere freigegebene neuronale Stimmen fehlen.
 
 **Code**
 
-`lib/devicePiper.ts` Z. 115–126, `lib/zeroGpuVoice.ts` Z. 30–58, `lib/localNarration.ts` Z. 49–80, `server/studioPiper.ts` Z. 16–144, `server/studioPiperWorker.mjs` Z. 21–66
+`lib/devicePiper.ts` Z. 115–126, `lib/zeroGpuVoice.ts` Z. 30–58, `lib/localNarration.ts` Z. 49–80, `server/studioPiper.ts` Z. 16–144, `server/studioPiperWorker.mjs` Z. 21–66, `src/zero/studio/dialogueInspection.ts` Z. 87–184
 
 **Tests**
 
-`tests/zeroGpuVoice.test.ts`, `tests/localNarration.test.ts`, `tests/studioPiper.test.ts`
+`tests/zeroGpuVoice.test.ts`, `tests/localNarration.test.ts`, `tests/studioPiper.test.ts`, `tests/dialogueInspection.test.ts`
 
 ### 21 · Individuelle Stimmen für Erzähler und sämtliche Figuren.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 49](../../ZERO_MASTER_PLAN.md#L49)
 
-Die Serienplanung schützt belegte Stimmen auch beim Aussetzen einer Rolle. Jaro, Ida und der Erzähler blieben über beide Filme getrennt. Die frühere Testserie hatte drei Folgen über zwei Staffeln.
+Die Serienplanung schützt belegte Stimmen. Ein dritter Test mit zwei anderen Rollen ordnete acht Sprechzeilen den getrennten lokalen Aufnahmen zu.
 
 **Offen**
 
@@ -408,11 +408,11 @@ Die übrigen Sprachmodelle verfügen über unterschiedliche Stimmenvorräte. Ein
 
 **Code**
 
-`src/zero/memory/localCast.ts` Z. 35–76, `src/zero/memory/directorCastVoices.ts` Z. 12–66, `server.ts` Z. 3180–3202, `src/zero/memory/seriesRoles.ts` Z. 17–106, `src/zero/memory/localCast.ts` Z. 35–109
+`src/zero/memory/localCast.ts` Z. 35–76, `src/zero/memory/directorCastVoices.ts` Z. 12–66, `server.ts` Z. 3193–3216, `src/zero/memory/seriesRoles.ts` Z. 17–106, `src/zero/memory/localCast.ts` Z. 35–109, `src/zero/studio/dialogueInspection.ts` Z. 24–33
 
 **Tests**
 
-`tests/localCastProduction.test.ts`, `tests/directorCastVoices.test.mjs`, `tests/seriesRoles.test.ts`, `tests/studioPiper.test.ts`
+`tests/localCastProduction.test.ts`, `tests/directorCastVoices.test.mjs`, `tests/seriesRoles.test.ts`, `tests/studioPiper.test.ts`, `tests/dialogueInspection.test.ts`
 
 ### 22 · Tiefe, düstere Erzählerstimmen für geeignete Genres.
 
@@ -462,7 +462,7 @@ Die natürliche Sprechgeschwindigkeit muss an unterschiedlichen Stimmen und Text
 
 **Code**
 
-`lib/voicePerformance.ts` Z. 5–28, `lib/voicePerformance.ts` Z. 43–73, `lib/voiceScenePlanning.ts` Z. 65–85, `lib/fitVoiceAudioBuffer.ts` Z. 5–139, `src/zero/studio/speechClock.ts` Z. 13–61
+`lib/voicePerformance.ts` Z. 5–28, `lib/voicePerformance.ts` Z. 43–73, `lib/voiceScenePlanning.ts` Z. 65–85, `lib/fitVoiceAudioBuffer.ts` Z. 5–139, `src/zero/studio/speechClock.ts` Z. 14–88
 
 **Tests**
 
@@ -480,7 +480,7 @@ Geprüft ist die Auswahl der Regie. Die Wirkung der Stimme gehört zu 20 bis 24.
 
 **Code**
 
-`lib/narratorDirection.ts` Z. 80–126, `lib/narratorDirection.ts` Z. 142–156, `server.ts` Z. 3194–3207
+`lib/narratorDirection.ts` Z. 80–126, `lib/narratorDirection.ts` Z. 142–156, `server.ts` Z. 3207–3221
 
 **Tests**
 
@@ -490,7 +490,7 @@ Geprüft ist die Auswahl der Regie. Die Wirkung der Stimme gehört zu 20 bis 24.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 54](../../ZERO_MASTER_PLAN.md#L54)
 
-In drei 80-Sekunden-Filmen waren 36 von 36 Sprechabschnitten messbar. Die größte ermittelte Zeitverschiebung betrug 0 ms. Für die zwei neuen Filme bestätigte der Vergleich mit dem fertigen AAC-Ton weitere 35 von 35 Zeilen. Der größte gemessene Versatz war in WebKit 21,38 ms und in Chromium 0 ms.
+In drei 80-Sekunden-Filmen waren 36 von 36 Sprechabschnitten messbar. Die größte ermittelte Zeitverschiebung betrug 0 ms. Der Vergleich mit dem fertigen Ton bestätigte 35 von 35 Zeilen der zwei Folgen und acht weitere von Mira und Ben.
 
 **Offen**
 
@@ -498,11 +498,11 @@ Die lückenlose Wiedergabe über beliebige lange Projekte und Wiederaufnahmen is
 
 **Code**
 
-`lib/filmCastAudio.ts` Z. 133–184, `lib/voiceScenePlanning.ts` Z. 53–110, `lib/castDialogueGap.mjs` Z. 21–35, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/inspectDialogueMovie.ts` Z. 64–145
+`lib/filmCastAudio.ts` Z. 133–184, `lib/voiceScenePlanning.ts` Z. 53–110, `lib/castDialogueGap.mjs` Z. 21–35, `src/zero/studio/dialogueInspection.ts` Z. 23–185, `src/zero/studio/inspectDialogueMovie.ts` Z. 65–169, `src/zero/studio/dialogueContrast.ts` Z. 11–58
 
 **Tests**
 
-`tests/castTimeline.test.mjs`, `tests/voiceScenePlanning.test.ts`, `tests/filmVoiceResume.test.ts`, `tests/dialogueInspection.test.ts`
+`tests/castTimeline.test.mjs`, `tests/voiceScenePlanning.test.ts`, `tests/filmVoiceResume.test.ts`, `tests/dialogueInspection.test.ts`, `tests/dialogueContrast.test.ts`
 
 ### 27 · Natürliche Aussprache und Dialogübergänge.
 
@@ -526,7 +526,7 @@ Die Aussprache von Eigennamen, Fremdwörtern und komplexen Dialogen braucht eine
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 56](../../ZERO_MASTER_PLAN.md#L56)
 
-Der Mix erkennt stumme und unbrauchbare Signale, bewertet Spitzen und korrigiert Pegel. Alle 35 neuen Sprechzeilen waren im fertigen Filmton wiederzufinden.
+Der Mix erkennt stumme und unbrauchbare Signale, bewertet Spitzen und korrigiert Pegel. Für 43 von 43 Zeilen in drei technischen Filmen wurde die Aufnahme im fertigen Ton wiedergefunden.
 
 **Offen**
 
@@ -534,7 +534,7 @@ Abgeschnittene Wörter, störende Verzerrungen und Monotonie lassen sich durch d
 
 **Code**
 
-`lib/voicePcmQuality.ts` Z. 11–35, `lib/filmCastAudio.ts` Z. 138–173, `lib/voiceLevelCorrection.ts` Z. 40–80, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/inspectDialogueMovie.ts` Z. 64–145
+`lib/voicePcmQuality.ts` Z. 11–35, `lib/filmCastAudio.ts` Z. 138–173, `lib/voiceLevelCorrection.ts` Z. 40–80, `src/zero/studio/dialogueInspection.ts` Z. 23–185, `src/zero/studio/inspectDialogueMovie.ts` Z. 65–169
 
 **Tests**
 
@@ -552,7 +552,7 @@ Die Entscheidungslogik ist erfüllt. Die aktuelle Verfügbarkeit einzelner Model
 
 **Code**
 
-`lib/intelligentModelRouter.ts` Z. 25–36, `src/zero/intelligence/filmMediaRouter.ts` Z. 51–99, `components/FilmDirectorView.tsx` Z. 1250–1273, `server/studioPiper.ts` Z. 16–42, `src/zero/memory/localCast.ts` Z. 35–76
+`lib/intelligentModelRouter.ts` Z. 25–36, `src/zero/intelligence/filmMediaRouter.ts` Z. 51–99, `components/FilmDirectorView.tsx` Z. 1283–1306, `server/studioPiper.ts` Z. 16–42, `src/zero/memory/localCast.ts` Z. 35–76
 
 **Tests**
 
@@ -570,7 +570,7 @@ Gilt für erfolgreich gespeicherte Aufnahmen innerhalb der Projektgrenzen. Ein a
 
 **Code**
 
-`server/localCastArchive.ts` Z. 57–95, `lib/localCastProduction.ts` Z. 29–79, `server.ts` Z. 3203–3217, `lib/voiceCheckpoint.ts` Z. 46–72, `src/zero/memory/seriesRoles.ts` Z. 69–106, `src/zero/workspace/SeriesCastPanel.tsx` Z. 29–100
+`server/localCastArchive.ts` Z. 57–95, `lib/localCastProduction.ts` Z. 29–79, `server.ts` Z. 3217–3231, `lib/voiceCheckpoint.ts` Z. 46–72, `src/zero/memory/seriesRoles.ts` Z. 69–106, `src/zero/workspace/SeriesCastPanel.tsx` Z. 29–100
 
 **Tests**
 
@@ -582,7 +582,7 @@ Gilt für erfolgreich gespeicherte Aufnahmen innerhalb der Projektgrenzen. Ein a
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 64](../../ZERO_MASTER_PLAN.md#L64)
 
-Die Rollenliste ordnet Sprecher und sichtbare Figuren getrennt zu. Beim Speichern werden Text, Sprecher, Aufnahme und Prüfsumme abgeglichen. Eine geänderte Besetzung oder doppelt belegte Stimme verhindert die ungeprüfte Übernahme.
+Die Rollenliste ordnet Sprecher und sichtbare Figuren getrennt zu. Beim Speichern werden Text, Sprecher, Aufnahme und Prüfsumme abgeglichen. Der Anime-Entwurf enthält sieben stille Einstellungen und einen eigenen Sprechertext. Eine mehrdeutige Zuordnung stoppt die Vorbereitung.
 
 **Geltungsbereich**
 
@@ -590,11 +590,11 @@ Bei uneindeutiger Zuordnung stoppt die Verarbeitung. Die Funktion erfindet keine
 
 **Code**
 
-`server/offlineRoleDirection.ts` Z. 68–91, `server/localCastArchive.ts` Z. 75–98, `lib/directorVoiceTools.ts` Z. 89–113, `src/zero/memory/seriesRoles.ts` Z. 17–67, `src/zero/memory/localCast.ts` Z. 35–99
+`server/offlineRoleDirection.ts` Z. 68–91, `server/localCastArchive.ts` Z. 75–98, `lib/directorVoiceTools.ts` Z. 89–113, `src/zero/memory/seriesRoles.ts` Z. 17–67, `src/zero/memory/localCast.ts` Z. 35–99, `server/authoredFilmDraft.ts` Z. 45–93
 
 **Tests**
 
-`tests/offlineRoleDirection.test.ts`, `tests/localCastProduction.test.ts`, `tests/directorVoiceTools.test.ts`, `tests/seriesRoles.test.ts`, `tests/studioPiper.test.ts`
+`tests/offlineRoleDirection.test.ts`, `tests/localCastProduction.test.ts`, `tests/directorVoiceTools.test.ts`, `tests/seriesRoles.test.ts`, `tests/studioPiper.test.ts`, `tests/cinematicShots.test.ts`
 
 ### 32 · Audiogesteuerte Figurenanimation.
 
@@ -608,29 +608,29 @@ Belegt für die lokalen Ein- und Zweifiguren-Szenen mit geprüfter Zeitspur.
 
 **Code**
 
-`lib/castActorFrames.mjs` Z. 16–72, `lib/localVideoCompositor.ts` Z. 813–852, `lib/narrativeScene3d.ts` Z. 328–344, `src/zero/studio/speechClock.ts` Z. 13–61, `src/zero/studio/speechSpectrum.ts` Z. 83–136, `src/zero/studio/facialPerformance.ts` Z. 90–218
+`lib/castActorFrames.mjs` Z. 16–72, `lib/localVideoCompositor.ts` Z. 813–852, `lib/narrativeScene3d.ts` Z. 328–344, `src/zero/studio/speechClock.ts` Z. 14–88, `src/zero/studio/speechSpectrum.ts` Z. 83–136, `src/zero/studio/facialPerformance.ts` Z. 90–218, `src/zero/studio/dialogueContrast.ts` Z. 11–105
 
 **Tests**
 
-`tests/castActorFrames.test.mjs`, `tests/ensembleRenderer.test.mjs`, `tests/castFitClock.test.mjs`, `tests/speechClock.test.ts`, `tests/speechSpectrum.test.ts`, `tests/facialPerformance.test.ts`
+`tests/castActorFrames.test.mjs`, `tests/ensembleRenderer.test.mjs`, `tests/castFitClock.test.mjs`, `tests/speechClock.test.ts`, `tests/speechSpectrum.test.ts`, `tests/facialPerformance.test.ts`, `tests/dialogueContrast.test.ts`
 
 ### 33 · Lippensynchronisation anhand vollständiger Sprachaufnahmen.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 66](../../ZERO_MASTER_PLAN.md#L66)
 
-Für Jaro verwendet ZERO die Lautzeiten der Aufnahme nach Abgleich mit dem Szenenton. Bei 86 von 90 ausgewählten Bildern passte die Öffnung zur erwarteten Lautgruppe. Andere lokale Stimmen nutzen eine Schätzung aus dem Tonsignal.
+Jaro lieferte 86 von 90 passende Öffnungen oder Verschlüsse und 41 von 43 passende Lippenbreiten. Bei Ida passten 9 von 10 kräftigen Sprechfenstern und 4 von 6 Pausen. Bei Mira und Ben passten alle 12 geprüften Fenster.
 
 **Offen**
 
-Vier Bilder sind unklar. Eine vollständige Prüfung aller Laute, Stimmen und Einstellungen fehlt.
+Neun Stellen der beiden Küstenfolgen sind unklar. Für eSpeak erlaubt die Lautstärkeprüfung keine Aussagen zu einzelnen Lauten.
 
 **Code**
 
-`lib/dialogueVisemes.ts` Z. 28–117, `lib/castActorFrames.mjs` Z. 16–66, `lib/localVideoCompositor.ts` Z. 813–851, `src/zero/compiler/lipSyncPlan.ts` Z. 32–72, `src/zero/studio/piperPronunciation.mjs` Z. 40–80, `src/zero/studio/speechClock.ts` Z. 13–61, `src/zero/studio/speechSpectrum.ts` Z. 83–136, `src/zero/studio/dialoguePixels.ts` Z. 7–115
+`lib/dialogueVisemes.ts` Z. 28–117, `lib/castActorFrames.mjs` Z. 16–66, `lib/localVideoCompositor.ts` Z. 813–851, `src/zero/compiler/lipSyncPlan.ts` Z. 32–72, `src/zero/studio/piperPronunciation.mjs` Z. 40–80, `src/zero/studio/speechClock.ts` Z. 14–88, `src/zero/studio/speechSpectrum.ts` Z. 83–136, `src/zero/studio/dialoguePixels.ts` Z. 7–167, `src/zero/studio/dialogueContrast.ts` Z. 10–105
 
 **Tests**
 
-`tests/dialogueVisemes.test.mjs`, `tests/castFitClock.test.mjs`, `tests/directorSpeechShot.test.mjs`, `tests/studioPiper.test.ts`, `tests/speechClock.test.ts`, `tests/speechSpectrum.test.ts`, `tests/dialogueInspection.test.ts`
+`tests/dialogueVisemes.test.mjs`, `tests/castFitClock.test.mjs`, `tests/directorSpeechShot.test.mjs`, `tests/studioPiper.test.ts`, `tests/speechClock.test.ts`, `tests/speechSpectrum.test.ts`, `tests/dialogueInspection.test.ts`, `tests/dialogueContrast.test.ts`
 
 ### 34 · Emotionale Gesichtsausdrücke und natürliche Mundbewegungen.
 
@@ -654,7 +654,7 @@ Natürliche Artikulation und erkennbare Emotionen über längere Einstellungen s
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 68](../../ZERO_MASTER_PLAN.md#L68)
 
-Die drei Testfolgen behalten die Figurenkennungen. Gespeicherte Erscheinungsmerkmale und Rollenanker fließen in die Bildgestaltung ein. Die neuen Folgen liefern 27 passende Bildproben bei zwei verknüpften Rollen.
+Die drei Testfolgen behalten die Figurenkennungen. Gespeicherte Erscheinungsmerkmale und Rollenanker fließen in die Bildgestaltung ein. Die Anime-Vorbereitung bindet Kleidung und Requisiten an die sichtbaren Auftritte. 27 Bilder der älteren 3D-Folgen passten zu den vorgesehenen Rollen.
 
 **Offen**
 
@@ -662,11 +662,11 @@ Es fehlt der Bildvergleich über beliebige Perspektiven, Staffeln und generierte
 
 **Code**
 
-`src/zero/memory/directorCastAnchors.mjs` Z. 30–64, `lib/narrativeScene3d.ts` Z. 328–370, `src/zero/studio/dialogueContinuity.ts` Z. 20–103, `src/zero/workspace/SeriesCastPanel.tsx` Z. 8–100
+`src/zero/memory/directorCastAnchors.mjs` Z. 30–64, `lib/narrativeScene3d.ts` Z. 328–370, `src/zero/studio/dialogueContinuity.ts` Z. 20–103, `src/zero/workspace/SeriesCastPanel.tsx` Z. 8–100, `src/zero/compiler/shotDesign.ts` Z. 32–78
 
 **Tests**
 
-`tests/directorCastAnchorsIntegration.test.mjs`, `tests/narrativeScene3d.test.ts`, `tests/dialogueContinuity.test.ts`, `tests/seriesRoles.test.ts`
+`tests/directorCastAnchorsIntegration.test.mjs`, `tests/narrativeScene3d.test.ts`, `tests/dialogueContinuity.test.ts`, `tests/seriesRoles.test.ts`, `tests/cinematicShots.test.ts`
 
 ### 36 · Intelligente Planung von Mehrpersonendialogen.
 
@@ -708,7 +708,7 @@ Geprüft für den lokalen Dialog zweier sichtbarer Figuren. Bei kurzer, fremder 
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 71](../../ZERO_MASTER_PLAN.md#L71)
 
-Vor dem Export werden Rollensignatur, hörbare Zeitfenster und die benötigten Bild- und Clipdauern abgeglichen. Der neue Vergleich nach dem Export fand die 35 erwarteten Zeilen im fertigen Ton und bestätigte 27 Rollenbilder. Der ZIP-Test kann für die vier offenen Proben direkt die zugehörige Originalzeile abspielen.
+Vor dem Export werden Rollensignatur, hörbare Zeitfenster und die benötigten Bild- und Clipdauern abgeglichen. In den drei Testfilmen wurden alle 43 erwarteten Sprechzeilen und 34 von 35 geprüften Rollenbildern bestätigt. Ein Bild blieb unklar.
 
 **Geltungsbereich**
 
@@ -716,11 +716,11 @@ Das Prüfergebnis gilt für die getesteten Ausschnitte. Der weitergehende Vergle
 
 **Code**
 
-`lib/directorVoiceTools.ts` Z. 89–129, `lib/directorVoiceTools.ts` Z. 146–178, `lib/fullSceneProduction.ts` Z. 46–57, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/inspectDialogueMovie.ts` Z. 64–145, `src/zero/workspace/DialogueCheckPanel.tsx` Z. 52–163
+`lib/directorVoiceTools.ts` Z. 89–129, `lib/directorVoiceTools.ts` Z. 146–178, `lib/fullSceneProduction.ts` Z. 46–57, `src/zero/studio/dialogueInspection.ts` Z. 23–185, `src/zero/studio/inspectDialogueMovie.ts` Z. 65–169, `src/zero/workspace/DialogueCheckPanel.tsx` Z. 53–166, `src/zero/studio/dialogueContrast.ts` Z. 10–105, `src/zero/workspace/dialogueFindings.ts` Z. 3–45
 
 **Tests**
 
-`tests/directorVoiceTools.test.ts`, `tests/fullSceneProduction.test.mjs`, `tests/dialogueInspection.test.ts`, `tests/dialogueContinuity.test.ts`
+`tests/directorVoiceTools.test.ts`, `tests/fullSceneProduction.test.mjs`, `tests/dialogueInspection.test.ts`, `tests/dialogueContinuity.test.ts`, `tests/dialogueContrast.test.ts`, `tests/dialogueFindings.test.ts`
 
 ### 39 · Verwendung persistenter Charakterreferenzen.
 
@@ -734,7 +734,7 @@ Die Wiederverwendung ist geprüft. Die optische Übereinstimmung des Ergebnisses
 
 **Code**
 
-`lib/directorClipReference.ts` Z. 171–228, `lib/directorClipReference.ts` Z. 245–319, `components/FilmDirectorView.tsx` Z. 2117–2130
+`lib/directorClipReference.ts` Z. 171–228, `lib/directorClipReference.ts` Z. 245–319, `components/FilmDirectorView.tsx` Z. 2151–2164
 
 **Tests**
 
@@ -790,7 +790,7 @@ Spannung entsteht über Herzklopfen, Donner und Akzente. Der Höreindruck ist ei
 
 **Code**
 
-`lib/sceneSound.ts` Z. 30–45, `lib/sceneSound.ts` Z. 93–130, `lib/productionSpecification.ts` Z. 40–63, `server/offlineFilmDraft.ts` Z. 152–174
+`lib/sceneSound.ts` Z. 30–45, `lib/sceneSound.ts` Z. 93–130, `lib/productionSpecification.ts` Z. 44–67, `server/offlineFilmDraft.ts` Z. 152–174
 
 **Tests**
 
@@ -826,7 +826,7 @@ Eine nicht beschriebene Bewegung im Bild löst noch keinen bildgenauen Ton aus.
 
 **Code**
 
-`lib/localVideoCompositor.ts` Z. 793–818, `lib/localVideoCompositor.ts` Z. 906–938, `lib/sceneSound.ts` Z. 93–130, `lib/productionSpecification.ts` Z. 40–63
+`lib/localVideoCompositor.ts` Z. 793–818, `lib/localVideoCompositor.ts` Z. 906–938, `lib/sceneSound.ts` Z. 93–130, `lib/productionSpecification.ts` Z. 44–67
 
 **Tests**
 
@@ -880,7 +880,7 @@ Die integrierte Lautheit und der tatsächliche Spitzenpegel müssen in der autom
 
 **Code**
 
-`lib/castLoudness.mjs` Z. 3–46, `lib/masterAudioHeadroom.ts` Z. 47–82, `lib/localVideoCompositor.ts` Z. 928–938, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/compactMp4.ts` Z. 58–172
+`lib/castLoudness.mjs` Z. 3–46, `lib/masterAudioHeadroom.ts` Z. 47–82, `lib/localVideoCompositor.ts` Z. 928–938, `src/zero/studio/dialogueInspection.ts` Z. 23–185, `src/zero/studio/compactMp4.ts` Z. 58–172
 
 **Tests**
 
@@ -890,7 +890,7 @@ Die integrierte Lautheit und der tatsächliche Spitzenpegel müssen in der autom
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 88](../../ZERO_MASTER_PLAN.md#L88)
 
-Bildraster, Audioeinsätze, Sprechfenster und Untertitel nutzen denselben Szenenplan. Pausen korrigieren Textwechsel. Bei den beiden neuen Kopien passten die Schriftbilder aller 54 Einblendungen und die Lücken zu den Bildzeiten der SRT-Dateien.
+Bildraster, Audioeinsätze, Sprechfenster und Untertitel nutzen denselben Szenenplan. Pausen korrigieren Textwechsel. Alle 63 Einblendungen und die Lücken in 4.704 Einzelbildern dreier Testfilme wurden mit den Sollzeiten verglichen.
 
 **Offen**
 
@@ -1044,7 +1044,7 @@ Die Regeln erfassen definierte Fälle. Freie Kausalwidersprüche im Drehbuch ble
 
 **Code**
 
-`server/filmDirection.ts` Z. 27–104, `server.ts` Z. 3049–3050, `server/storySupervisor.ts` Z. 226–257
+`server/filmDirection.ts` Z. 27–104, `server.ts` Z. 3053–3054, `server/storySupervisor.ts` Z. 226–257
 
 **Tests**
 
@@ -1062,7 +1062,7 @@ Die Handlung der Testserie ist vorgegeben. Eine selbstständige Fortsetzung mit 
 
 **Code**
 
-`src/zero/memory/seriesPlan.ts` Z. 100–160, `server/filmDirection.ts` Z. 119–179, `server.ts` Z. 3039–3071, `src/zero/studio/harborSeries.ts` Z. 6–39
+`src/zero/memory/seriesPlan.ts` Z. 100–160, `server/filmDirection.ts` Z. 119–179, `server.ts` Z. 3043–3078, `src/zero/studio/harborSeries.ts` Z. 6–39
 
 **Tests**
 
@@ -1080,7 +1080,7 @@ Beim Öffnen stellt ZERO Originalidee, Genre, Dauer, Figur, Modus, Stimmen und M
 
 **Code**
 
-`lib/directorProjectForm.ts` Z. 37–59, `components/FilmDirectorView.tsx` Z. 600–626
+`lib/directorProjectForm.ts` Z. 37–59, `components/FilmDirectorView.tsx` Z. 603–629
 
 **Tests**
 
@@ -1098,7 +1098,7 @@ Freie Umformulierungen können doppelt sein. Die Sperre vor Arbeitsbeginn gilt j
 
 **Code**
 
-`server/filmDirection.ts` Z. 110–142, `server/filmDirection.ts` Z. 181–192, `server.ts` Z. 3034–3050, `src/zero/memory/seriesPlan.ts` Z. 149–182
+`server/filmDirection.ts` Z. 110–142, `server/filmDirection.ts` Z. 181–192, `server.ts` Z. 3038–3054, `src/zero/memory/seriesPlan.ts` Z. 149–182
 
 **Tests**
 
@@ -1126,9 +1126,9 @@ Widersprüchliche oder veränderte Vorlagen gelten nicht als sichere Treffer.
 
 ### 61 · Automatische Stilerkennung und Auswahl.
 
-**Erfüllt** · [Masterplan, Z. 133](../../ZERO_MASTER_PLAN.md#L133)
+**Erfüllt** · Neuer Beleg · [Masterplan, Z. 133](../../ZERO_MASTER_PLAN.md#L133)
 
-Alle 15 Stilnamen haben Erkennungsregeln. Kombinationen, einfache Verneinungen und Vorrang expliziter Wünsche sind getestet.
+Alle 15 Stilnamen haben Erkennungsregeln. Kombinationen, einfache Verneinungen und Vorrang expliziter Wünsche sind getestet. Japanischer Anime, Zeichentrick und 3D werden getrennt erkannt. „Keine billige 3D-Animation“ wählt 3D nicht aus.
 
 **Geltungsbereich**
 
@@ -1136,17 +1136,17 @@ Belegt ist die Auswahl im Produktionsplan. Die tatsächliche Herstellungsweise w
 
 **Code**
 
-`lib/filmStyleIntent.ts` Z. 4–20, `lib/filmStyleIntent.ts` Z. 51–69, `lib/productionSpecification.ts` Z. 150–161, `server.ts` Z. 3163–3167
+`lib/filmStyleIntent.ts` Z. 4–20, `lib/filmStyleIntent.ts` Z. 51–79, `lib/productionSpecification.ts` Z. 154–170, `server.ts` Z. 3176–3180, `lib/filmStyleIntent.ts` Z. 4–82, `src/zero/compiler/cinematicShots.ts` Z. 6–15
 
 **Tests**
 
-`tests/filmStyleIntent.test.ts`, `tests/productionSpecification.test.ts`
+`tests/filmStyleIntent.test.ts`, `tests/productionSpecification.test.ts`, `tests/cinematicShots.test.ts`
 
 ### 62 · Individuelle Produktionsstrategien.
 
-**Teilweise** · [Masterplan, Z. 134](../../ZERO_MASTER_PLAN.md#L134)
+**Teilweise** · Neuer Beleg · [Masterplan, Z. 134](../../ZERO_MASTER_PLAN.md#L134)
 
-Alle Stile liefern eigene Vorgaben zu Inszenierung, Kamera und Erzählweise. Die Szenenerstellung verwendet diese Werte.
+Alle Stile liefern eigene Vorgaben zu Inszenierung, Kamera und Erzählweise. Die Szenenerstellung verwendet diese Werte. Für japanischen Anime gibt es eine Regie mit sieben Szenentypen sowie einen separaten Weg für eigene Zeichnungen mit frei wählbarer Haltedauer.
 
 **Offen**
 
@@ -1154,17 +1154,17 @@ Ein Regieprofil ersetzt keine technische Umsetzung jeder der 15 Produktionsarten
 
 **Code**
 
-`lib/filmStyleIntent.ts` Z. 24–49, `server.ts` Z. 3077–3080, `server.ts` Z. 3239–3243
+`lib/filmStyleIntent.ts` Z. 24–49, `server.ts` Z. 3084–3093, `server.ts` Z. 3253–3263, `src/zero/compiler/cinematicShots.ts` Z. 16–104, `src/zero/studio/celAnimation.ts` Z. 10–28, `src/zero/studio/celMovie.ts` Z. 69–126
 
 **Tests**
 
-`tests/filmStyleIntent.test.ts`, `tests/productionSpecification.test.ts`
+`tests/filmStyleIntent.test.ts`, `tests/productionSpecification.test.ts`, `tests/cinematicShots.test.ts`, `tests/celAnimation.test.ts`
 
 ### 63 · Geeignete kostenlose Modelle.
 
-**Teilweise** · [Masterplan, Z. 135](../../ZERO_MASTER_PLAN.md#L135)
+**Teilweise** · Neuer Beleg · [Masterplan, Z. 135](../../ZERO_MASTER_PLAN.md#L135)
 
-Die Stilvorgabe erreicht den Bild- und Videoprompt. Die Auswahl prüft unter anderem Referenzbild, Sprache und Freigabe.
+Die Stilvorgabe erreicht den Bild- und Videoprompt. Die Auswahl prüft unter anderem Referenzbild, Sprache und Freigabe. Die kostenlose lokale Einzelbildproduktion nutzt eigene Zeichnungen und den Browser-Encoder. Für LTX wurden die Schnittstellen ohne Modellaufruf geprüft.
 
 **Offen**
 
@@ -1172,17 +1172,17 @@ Die Wahl richtet sich primär nach dem Eingangsmaterial. Für jeden Stil fehlt e
 
 **Code**
 
-`lib/directorModelRouter.ts` Z. 42–60, `src/zero/intelligence/filmMediaRouter.ts` Z. 107–154, `lib/filmStyleIntent.ts` Z. 156–167
+`lib/directorModelRouter.ts` Z. 42–60, `src/zero/intelligence/filmMediaRouter.ts` Z. 107–154, `lib/filmStyleIntent.ts` Z. 166–177, `lib/zeroGpuContracts.ts` Z. 14–34
 
 **Tests**
 
-`tests/directorModelRouter.test.ts`, `tests/filmMediaRouter.test.mjs`, `tests/filmStyleIntent.test.ts`
+`tests/directorModelRouter.test.ts`, `tests/filmMediaRouter.test.mjs`, `tests/filmStyleIntent.test.ts`, `tests/zeroGpuContracts.test.ts`
 
 ### 64 · Stilgerechte Beleuchtung, Kameraführung und Bewegungsregie.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 136](../../ZERO_MASTER_PLAN.md#L136)
 
-Profile setzen konkrete Kameravorgaben sowie Textanweisungen zu Licht und Bewegung. Simulationen werden kenntlich gemacht. Eine Küstenszene hat berechnetes Licht für Wasser und Himmel sowie eine auf den Dialog abgestimmte Übergabe.
+Profile setzen konkrete Kameravorgaben sowie Textanweisungen zu Licht und Bewegung. Simulationen werden kenntlich gemacht. Für japanischen Anime leitet ZERO Licht, Konturen, Schattenflächen und Bewegungsphasen aus der einzelnen Einstellung ab. Alle acht Anweisungen blieben im vorbereiteten Modelltext erhalten.
 
 **Offen**
 
@@ -1190,17 +1190,17 @@ Stilgerechtes Licht und Körperbewegung sind für alle 15 Varianten noch nicht i
 
 **Code**
 
-`lib/filmStyleIntent.ts` Z. 25–41, `server.ts` Z. 3239–3254, `server.ts` Z. 3286–3293, `src/zero/studio/coastalLight.ts` Z. 41–146, `src/zero/studio/facialPerformance.ts` Z. 14–89
+`lib/filmStyleIntent.ts` Z. 25–41, `server.ts` Z. 3253–3274, `server.ts` Z. 3306–3313, `src/zero/studio/coastalLight.ts` Z. 41–146, `src/zero/studio/facialPerformance.ts` Z. 14–89, `src/zero/compiler/cinematicShots.ts` Z. 43–103, `src/zero/compiler/shotDesign.ts` Z. 15–77
 
 **Tests**
 
-`tests/filmStyleIntent.test.ts`, `tests/cinematicMotion.test.ts`, `tests/coastalLight.test.ts`, `tests/facialPerformance.test.ts`
+`tests/filmStyleIntent.test.ts`, `tests/cinematicMotion.test.ts`, `tests/coastalLight.test.ts`, `tests/facialPerformance.test.ts`, `tests/cinematicShots.test.ts`
 
 ### 65 · Charakter- und Umgebungskonsistenz.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 137](../../ZERO_MASTER_PLAN.md#L137)
 
-Referenzbilder und Figurenmerkmale können eine Szene verbinden. Stilbrüche begrenzen die Übernahme eines alten Bildes. Bei zwei Folgen im selben Stil passen 27 Ansichten zur vorgesehenen Figur.
+Referenzbilder und Figurenmerkmale können eine Szene verbinden. Stilbrüche begrenzen die Übernahme eines alten Bildes. Nao und der Kranich haben übergreifende Zeichenmerkmale. Bei den eigenen Zeichnungen bleibt der Hintergrund fest, solange die Vordergrundebene transparent ist.
 
 **Offen**
 
@@ -1208,17 +1208,17 @@ Für Stilwechsel und wechselnde Orte fehlt der Bildvergleich.
 
 **Code**
 
-`lib/filmStyleIntent.ts` Z. 86–105, `src/zero/memory/directorCastAnchors.mjs` Z. 30–64, `lib/directorClipReference.ts` Z. 171–228, `src/zero/studio/dialogueContinuity.ts` Z. 20–103
+`lib/filmStyleIntent.ts` Z. 96–115, `src/zero/memory/directorCastAnchors.mjs` Z. 30–64, `lib/directorClipReference.ts` Z. 171–228, `src/zero/studio/dialogueContinuity.ts` Z. 20–103, `src/zero/compiler/shotDesign.ts` Z. 30–78, `src/zero/studio/celMovie.ts` Z. 74–123
 
 **Tests**
 
-`tests/sceneClipContinuity.test.ts`, `tests/directorCastAnchorsIntegration.test.mjs`, `tests/filmStyleIntent.test.ts`, `tests/dialogueContinuity.test.ts`
+`tests/sceneClipContinuity.test.ts`, `tests/directorCastAnchorsIntegration.test.mjs`, `tests/filmStyleIntent.test.ts`, `tests/dialogueContinuity.test.ts`, `tests/celAnimation.test.ts`, `tests/cinematicShots.test.ts`
 
 ### 66 · Kombination mehrerer Stile innerhalb eines Films.
 
-**Teilweise** · [Masterplan, Z. 138](../../ZERO_MASTER_PLAN.md#L138)
+**Teilweise** · Neuer Beleg · [Masterplan, Z. 138](../../ZERO_MASTER_PLAN.md#L138)
 
-Ein Film kann mehreren Stilen folgen. Pro Szene wird eine eindeutige Vorgabe übernommen, bei Mehrdeutigkeit erscheint eine Warnung.
+Ein Film kann mehreren Stilen folgen. Pro Szene wird eine eindeutige Vorgabe übernommen, bei Mehrdeutigkeit erscheint eine Warnung. Ein ausdrücklicher Wechsel von Anime zu Realfilm lässt die zusätzlichen Anime-Anweisungen in der Realfilmszene weg.
 
 **Offen**
 
@@ -1226,11 +1226,11 @@ Wechsel im Plan sind belegt. Ein zusammenhängender fertiger Film mit sämtliche
 
 **Code**
 
-`lib/filmStyleIntent.ts` Z. 131–167, `server.ts` Z. 3286–3291
+`lib/filmStyleIntent.ts` Z. 141–177, `server.ts` Z. 3306–3311, `src/zero/compiler/cinematicShots.ts` Z. 85–142
 
 **Tests**
 
-`tests/filmStyleIntent.test.ts`, `tests/productionSpecification.test.ts`
+`tests/filmStyleIntent.test.ts`, `tests/productionSpecification.test.ts`, `tests/cinematicShots.test.ts`
 
 ## Aufträge und Speicher
 
@@ -1246,7 +1246,7 @@ Die Datei enthält die Handlung. Ungespeicherte Eingaben oder Medien aus allen S
 
 **Code**
 
-`lib/studioSession.ts` Z. 12–35, `components/FilmDirectorView.tsx` Z. 346–353, `src/zero/memory/seriesPlan.ts` Z. 67–97, `src/zero/workspace/SeriesPlanPanel.tsx` Z. 90–129
+`lib/studioSession.ts` Z. 12–35, `components/FilmDirectorView.tsx` Z. 349–356, `src/zero/memory/seriesPlan.ts` Z. 67–97, `src/zero/workspace/SeriesPlanPanel.tsx` Z. 90–129
 
 **Tests**
 
@@ -1264,7 +1264,7 @@ Neue Übertragungen erfordern weiterhin eine eigene Freigabe.
 
 **Code**
 
-`server.ts` Z. 3312–3354, `lib/directorProjectForm.ts` Z. 37–58, `components/FilmDirectorView.tsx` Z. 600–624
+`server.ts` Z. 3332–3374, `lib/directorProjectForm.ts` Z. 37–58, `components/FilmDirectorView.tsx` Z. 603–627
 
 **Tests**
 
@@ -1292,7 +1292,7 @@ Für registrierte Produktionsaufträge belegt. Ein lokaler Browser-Export läuft
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 149](../../ZERO_MASTER_PLAN.md#L149)
 
-Stimmen und Szenenclips werden vor der Weiterverarbeitung gesichert. Bestätigte MP4-Dateien lassen sich aus einem Speicherpunkt wieder öffnen. Bei fehlender lokaler Dateischnittstelle kann die private Vorschau einen begrenzten geprüften Export im Browser halten.
+Stimmen und Szenenclips werden vor der Weiterverarbeitung gesichert. Bestätigte MP4-Dateien lassen sich aus einem Speicherpunkt wieder öffnen. Zeichenprojekte lassen sich mit allen Originalbildern und dem Zeitplan ausdrücklich sichern und wieder öffnen.
 
 **Geltungsbereich**
 
@@ -1300,11 +1300,11 @@ Vollständige Medien werden gesichert. Für ein abgebrochenes Einzelbild gibt es
 
 **Code**
 
-`lib/voiceCheckpoint.ts` Z. 35–73, `lib/filmProductionPipeline.ts` Z. 231–248, `lib/videoExportCheckpoint.ts` Z. 323–355, `src/zero/memory/previewExport.ts` Z. 8–56, `lib/videoExportCheckpoint.ts` Z. 167–211
+`lib/voiceCheckpoint.ts` Z. 35–73, `lib/filmProductionPipeline.ts` Z. 231–248, `lib/videoExportCheckpoint.ts` Z. 323–355, `src/zero/memory/previewExport.ts` Z. 8–56, `lib/videoExportCheckpoint.ts` Z. 167–211, `src/zero/studio/celProject.ts` Z. 24–113
 
 **Tests**
 
-`tests/voiceCheckpoint.test.ts`, `tests/videoExportCheckpoint.test.ts`, `tests/productionResumeContracts.test.ts`, `tests/previewExport.test.ts`
+`tests/voiceCheckpoint.test.ts`, `tests/videoExportCheckpoint.test.ts`, `tests/productionResumeContracts.test.ts`, `tests/previewExport.test.ts`, `tests/celAnimation.test.ts`
 
 ### 71 · Fortsetzbare Modelldownloads.
 
@@ -1372,7 +1372,7 @@ Nicht jeder übermittelte Auftrag lässt sich beim Anbieter pausieren oder zurü
 
 **Code**
 
-`src/zero/workspace/TaskCenter.tsx` Z. 29–55, `src/zero/workspace/TaskCenter.tsx` Z. 143–160, `components/FilmDirectorView.tsx` Z. 2363–2381
+`src/zero/workspace/TaskCenter.tsx` Z. 29–55, `src/zero/workspace/TaskCenter.tsx` Z. 143–160, `components/FilmDirectorView.tsx` Z. 2400–2418
 
 **Tests**
 
@@ -1382,7 +1382,7 @@ Nicht jeder übermittelte Auftrag lässt sich beim Anbieter pausieren oder zurü
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 154](../../ZERO_MASTER_PLAN.md#L154)
 
-Der unterbrochene erste Testfilm wurde aus gespeicherten Szenen fertiggestellt. Ein Planentwurf behält beim Neuladen seine Fassung. In der privaten Vorschau ließ sich die MP4 nach Neuladen bytegleich wieder öffnen.
+Der unterbrochene erste Testfilm wurde aus gespeicherten Szenen fertiggestellt. Ein Planentwurf behält beim Neuladen seine Fassung. In WebKit und Chromium konnte ein gespeichertes Zeichenprojekt nach Neuladen wieder geöffnet und exportiert werden.
 
 **Offen**
 
@@ -1390,11 +1390,11 @@ Safari-Suspendierung, Speicherbereinigung und echter App-Wechsel auf dem iPhone 
 
 **Code**
 
-`lib/studioSession.ts` Z. 36–71, `lib/filmProgressCheckpoint.ts` Z. 37–53, `src/zero/workspace/TaskCenter.tsx` Z. 107–126, `components/FilmDirectorView.tsx` Z. 3050–3063, `src/zero/memory/previewExport.ts` Z. 8–56, `lib/videoExportCheckpoint.ts` Z. 323–401
+`lib/studioSession.ts` Z. 36–71, `lib/filmProgressCheckpoint.ts` Z. 37–53, `src/zero/workspace/TaskCenter.tsx` Z. 107–126, `components/FilmDirectorView.tsx` Z. 3097–3110, `src/zero/memory/previewExport.ts` Z. 8–56, `lib/videoExportCheckpoint.ts` Z. 323–401, `src/zero/studio/celProject.ts` Z. 64–113
 
 **Tests**
 
-`tests/studioSession.test.ts`, `tests/filmProgressCheckpoint.test.mjs`, `tests/zeroTaskCenter.integration.test.mjs`, `tests/seriesPlanPanel.integration.test.mjs`, `tests/previewExport.test.ts`
+`tests/studioSession.test.ts`, `tests/filmProgressCheckpoint.test.mjs`, `tests/zeroTaskCenter.integration.test.mjs`, `tests/seriesPlanPanel.integration.test.mjs`, `tests/previewExport.test.ts`, `tests/celAnimation.test.ts`
 
 ### 76 · Wiederverwendung vollständig archivierter Medien.
 
@@ -1456,7 +1456,7 @@ Sicheres Anhalten ist möglich, wenn der Anbieter keine belastbare Auskunft lief
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 165](../../ZERO_MASTER_PLAN.md#L165)
 
-Der MP4-Export liest echte Spur- und Sampleinformationen und lässt Bilder im Browser dekodieren. Fehler verhindern die Freigabe. Dazu kommen der Vergleich mit den Originalaufnahmen und eine optionale Sichtprüfung der Untertitelwechsel.
+Der MP4-Export liest echte Spur- und Sampleinformationen und lässt Bilder im Browser dekodieren. Fehler verhindern die Freigabe. Bei acht Ausgaben von Testzeichnungen wurden 584 Bilder mit Zeitstempel und Bildinhalt dekodiert. FFmpeg bestätigte unabhängig 2.920 Farbbereiche.
 
 **Geltungsbereich**
 
@@ -1464,17 +1464,17 @@ Technische Prüfung im unterstützten Format mit Stichproben, keine Inspektion j
 
 **Code**
 
-`lib/mp4Tracks.ts` Z. 607–630, `lib/browserVideoDecode.ts` Z. 238–295, `lib/localVideoCompositor.ts` Z. 1603–1632, `src/zero/studio/inspectDialogueMovie.ts` Z. 32–145, `src/zero/studio/compareCaptions.ts` Z. 85–135
+`lib/mp4Tracks.ts` Z. 607–630, `lib/browserVideoDecode.ts` Z. 238–295, `lib/localVideoCompositor.ts` Z. 1603–1632, `src/zero/studio/inspectDialogueMovie.ts` Z. 32–169, `src/zero/studio/compareCaptions.ts` Z. 85–135, `src/zero/studio/celMovie.ts` Z. 36–73
 
 **Tests**
 
-`tests/mp4RealMedia.test.ts`, `tests/mp4Tracks.test.ts`, `tests/browserVideoDecode.test.ts`, `tests/dialogueInspection.test.ts`, `tests/captionReview.integration.test.mjs`
+`tests/mp4RealMedia.test.ts`, `tests/mp4Tracks.test.ts`, `tests/browserVideoDecode.test.ts`, `tests/dialogueInspection.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/celAnimation.test.ts`
 
 ### 80 · Audioqualität und Lautheit.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 166](../../ZERO_MASTER_PLAN.md#L166)
 
-Der Mix prüft Spitzen und Lautstärke. Ein separater Messlauf hat die Lautheit aller drei fertigen AAC-Spuren mit den kleinen Kopien verglichen. Auch bei den zwei neuen Filmen stimmen die AAC-Pakete zwischen Original und Kopie überein. Alle 35 Sprechzeilen waren messbar.
+Der Mix prüft Spitzen und Lautstärke. Ein separater Messlauf hat die Lautheit aller drei fertigen AAC-Spuren mit den kleinen Kopien verglichen. Alle 43 Sprechzeilen waren im fertigen Filmton messbar. Die Küstenfolgen behalten bei der Verkleinerung die ursprünglichen AAC-Pakete.
 
 **Offen**
 
@@ -1482,25 +1482,25 @@ Die automatische Endkontrolle im Studio muss noch Programmlautheit, Verständlic
 
 **Code**
 
-`lib/voicePcmQuality.ts` Z. 11–38, `lib/voiceLevelCorrection.ts` Z. 40–94, `lib/masterAudioHeadroom.ts` Z. 47–82, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/inspectDialogueMovie.ts` Z. 32–145
+`lib/voicePcmQuality.ts` Z. 11–38, `lib/voiceLevelCorrection.ts` Z. 40–94, `lib/masterAudioHeadroom.ts` Z. 47–82, `src/zero/studio/dialogueInspection.ts` Z. 23–185, `src/zero/studio/inspectDialogueMovie.ts` Z. 32–169, `src/zero/studio/dialogueContrast.ts` Z. 10–62
 
 **Tests**
 
-`tests/productionMediaQuality.test.ts`, `tests/voiceLevelCorrection.test.mjs`, `tests/masterAudioHeadroom.test.mjs`, `tests/dialogueInspection.test.ts`
+`tests/productionMediaQuality.test.ts`, `tests/voiceLevelCorrection.test.mjs`, `tests/masterAudioHeadroom.test.mjs`, `tests/dialogueInspection.test.ts`, `tests/dialogueContrast.test.ts`
 
 ### 81 · Bewegungsqualität und bewegungsarme Clips.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 167](../../ZERO_MASTER_PLAN.md#L167)
 
-Das Studio prüft drei Bilder auf Bewegung. Ein separater Test dekodierte alle 1.920 Bilder je Film und Kopie und suchte nach Standbildern. In den beiden neuen Kopien gab es keine Schwarzphase ab 0,5 Sekunden und keinen Bildstillstand ab 1,5 Sekunden.
+Das Studio prüft drei Bilder auf Bewegung. Ein separater Test dekodierte alle 1.920 Bilder je Film und Kopie und suchte nach Standbildern. WebKit und Chromium unterschieden Schwenk, Zoom, Standbild und unabhängig bewegtes Testmotiv. Bei passenden Bildpaaren erscheint ein Hinweis.
 
 **Offen**
 
-Eine automatische Prüfung aller Bilder im Studio und eine Bewertung von Rucklern und unnatürlichen Gelenkbewegungen fehlen.
+Drei Stichproben erkennen keine sichere Bewegungsqualität. Schwenks dürfen gewollt sein. Die gestalterische Abnahme fehlt.
 
 **Code**
 
-`lib/clipQuality.ts` Z. 37–81, `lib/clipQuality.ts` Z. 116–135, `src/zero/studio/dialogueContinuity.ts` Z. 20–103, `src/zero/studio/stageLantern.ts` Z. 44–106
+`lib/clipQuality.ts` Z. 39–90, `lib/clipQuality.ts` Z. 126–163, `src/zero/studio/dialogueContinuity.ts` Z. 20–103, `src/zero/studio/stageLantern.ts` Z. 44–106, `lib/clipCameraReview.ts` Z. 1–106, `lib/clipQuality.ts` Z. 46–90, `src/zero/workspace/LocalClipReview.tsx` Z. 11–86
 
 **Tests**
 
@@ -1508,9 +1508,9 @@ Eine automatische Prüfung aller Bilder im Studio und eine Bewertung von Ruckler
 
 ### 82 · Szenendauer und vollständige Videoabdeckung.
 
-**Erfüllt** · [Masterplan, Z. 168](../../ZERO_MASTER_PLAN.md#L168)
+**Erfüllt** · Neuer Beleg · [Masterplan, Z. 168](../../ZERO_MASTER_PLAN.md#L168)
 
-Der Vollclip-Modus prüft für jede Szene Dauer, Zuordnung und Archivbestätigung. Bildraster und Enddauer werden verglichen.
+Der Vollclip-Modus prüft für jede Szene Dauer, Zuordnung und Archivbestätigung. Bildraster und Enddauer werden verglichen. Die gezeichneten Clips hatten in beiden Browsern je nach Zeitplan 4, 24 oder 240 Einzelbilder.
 
 **Geltungsbereich**
 
@@ -1518,17 +1518,17 @@ Gilt für den strengen Videomodus. Ein gekennzeichnetes Storyboard darf ohne gen
 
 **Code**
 
-`lib/fullSceneProduction.ts` Z. 46–113, `lib/filmProductionPipeline.ts` Z. 369–391, `lib/filmProductionPipeline.ts` Z. 448–456
+`lib/fullSceneProduction.ts` Z. 46–113, `lib/filmProductionPipeline.ts` Z. 369–391, `lib/filmProductionPipeline.ts` Z. 448–456, `src/zero/studio/celAnimation.ts` Z. 10–29, `src/zero/studio/celMovie.ts` Z. 32–68
 
 **Tests**
 
-`tests/fullSceneProduction.test.mjs`, `tests/fullSceneClips.test.ts`, `tests/videoFramePlan.test.ts`, `tests/productionTimelineIntegration.test.ts`
+`tests/fullSceneProduction.test.mjs`, `tests/fullSceneClips.test.ts`, `tests/videoFramePlan.test.ts`, `tests/productionTimelineIntegration.test.ts`, `tests/celAnimation.test.ts`
 
 ### 83 · Bildfehler und Charakterkonsistenz.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 169](../../ZERO_MASTER_PLAN.md#L169)
 
-Beim Vergleich der fertigen Bilder mit den zwei möglichen Rollenbelegungen passten 27 von 27 Stichproben. Bei bewusst vertauschten Rollen erkannte ZERO 26 Fehler. Eine weite Aufnahme blieb unklar. Kein Tausch wurde als richtig gewertet.
+Bei den Küstenfolgen passten alle 27 geprüften Ansichten. Von 27 absichtlich vertauschten Zuordnungen erkannte ZERO 26. Bei Mira und Ben passten sieben von acht Bildern. Die übrigen Fälle blieben unklar.
 
 **Offen**
 
@@ -1536,35 +1536,35 @@ Eine lückenlose Prüfung von Gesichtern, Fingern, Kostümen und Bildfehlern üb
 
 **Code**
 
-`lib/clipQuality.ts` Z. 20–49, `lib/technicalImageGrade.ts` Z. 5–56, `src/zero/memory/directorCastAnchors.mjs` Z. 30–64, `src/zero/studio/dialogueContinuity.ts` Z. 20–103, `src/zero/workspace/DialogueCheckPanel.tsx` Z. 23–115
+`lib/clipQuality.ts` Z. 22–55, `lib/technicalImageGrade.ts` Z. 5–56, `src/zero/memory/directorCastAnchors.mjs` Z. 30–64, `src/zero/studio/dialogueContinuity.ts` Z. 20–103, `src/zero/workspace/DialogueCheckPanel.tsx` Z. 24–117, `src/zero/studio/dialoguePixels.ts` Z. 6–61
 
 **Tests**
 
-`tests/clipQuality.test.ts`, `tests/technicalImageGrade.test.ts`, `tests/directorCastAnchorsIntegration.test.mjs`, `tests/dialogueContinuity.test.ts`
+`tests/clipQuality.test.ts`, `tests/technicalImageGrade.test.ts`, `tests/directorCastAnchorsIntegration.test.mjs`, `tests/dialogueContinuity.test.ts`, `tests/dialogueInspection.test.ts`
 
 ### 84 · Sprecherzuordnung und Lippensynchronisation.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 170](../../ZERO_MASTER_PLAN.md#L170)
 
-Beide Browser fanden 35 von 35 Zeilen im fertigen Filmton. Für Jaro wurden offene A- und Ä-Laute mit dem Lippenschluss bei M, B und P verglichen. WebKit, Chromium und eine getrennte Auswertung mit FFmpeg ergaben je 86 passende, vier unklare und keine eindeutig abweichende Mundstellung. Im Studio und im ZIP-Test lassen sich die vier unklaren Stellen um je zwei benachbarte Bilder erweitern. Die Messung gilt jeweils allein für das mittlere Bild.
+Beide Browser bestätigten 43 Sprechzeilen. Jaro zeigte 86 passende Mundstellungen von 90 und 41 passende Breiten von 43. Bei Ida passten 13 von 16 Sprechfenstern und Pausen. Bei Mira und Ben waren es zwölf von zwölf.
 
 **Offen**
 
-Für die Abnahme weiterer Rollen fehlen Lautgruppen und verlässliche Messungen in der Totalen. Die Nachbarbilder helfen bei der Sichtprüfung. Die vier offenen Messwerte bleiben bestehen.
+Neun Stellen in den Küstenfolgen sind unklar. Für jede Stelle lassen sich fünf benachbarte Bilder aufrufen. Die eSpeak-Messung trennt keine einzelnen Laute.
 
 **Code**
 
-`lib/castTimeline.mjs` Z. 49–94, `lib/castActorFrames.mjs` Z. 16–68, `lib/dialogueVisemes.ts` Z. 57–110, `lib/localVideoCompositor.ts` Z. 813–851, `src/zero/studio/dialogueInspection.ts` Z. 23–150, `src/zero/studio/dialoguePixels.ts` Z. 7–115, `src/zero/studio/inspectDialogueMovie.ts` Z. 64–145, `src/zero/workspace/DialogueCheckPanel.tsx` Z. 52–163, `src/zero/studio/dialogueFrames.ts` Z. 9–85, `src/zero/workspace/dialogueFrameViewer.ts` Z. 18–118
+`lib/castTimeline.mjs` Z. 49–94, `lib/castActorFrames.mjs` Z. 16–68, `lib/dialogueVisemes.ts` Z. 57–110, `lib/localVideoCompositor.ts` Z. 813–851, `src/zero/studio/dialogueInspection.ts` Z. 23–185, `src/zero/studio/dialoguePixels.ts` Z. 7–167, `src/zero/studio/inspectDialogueMovie.ts` Z. 65–169, `src/zero/workspace/DialogueCheckPanel.tsx` Z. 53–166, `src/zero/studio/dialogueFrames.ts` Z. 9–85, `src/zero/workspace/dialogueFrameViewer.ts` Z. 18–118, `src/zero/studio/dialogueContrast.ts` Z. 10–105, `src/zero/workspace/dialogueFindings.ts` Z. 3–45
 
 **Tests**
 
-`tests/castTimeline.test.mjs`, `tests/castActorFrames.test.mjs`, `tests/dialogueVisemes.test.mjs`, `tests/castFitClock.test.mjs`, `tests/dialogueInspection.test.ts`, `tests/dialogueContinuity.test.ts`, `tests/speechClock.test.ts`, `tests/dialogueFrames.test.ts`, `tests/dialogueFrameViewer.integration.test.mjs`
+`tests/castTimeline.test.mjs`, `tests/castActorFrames.test.mjs`, `tests/dialogueVisemes.test.mjs`, `tests/castFitClock.test.mjs`, `tests/dialogueInspection.test.ts`, `tests/dialogueContinuity.test.ts`, `tests/speechClock.test.ts`, `tests/dialogueFrames.test.ts`, `tests/dialogueFrameViewer.integration.test.mjs`, `tests/dialogueContrast.test.ts`, `tests/dialogueFindings.test.ts`
 
 ### 85 · Audio-Video- und Untertitelsynchronisation.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 171](../../ZERO_MASTER_PLAN.md#L171)
 
-Der neue Schnitt schützt Untertitelwechsel beim Verkleinern. Im Studio stimmten 89 und 87 ausgewählte Bilder mit der Vorlage überein. Eine unabhängige Prüfung aller 3.840 Bilder bestätigte 2.289 Textbilder und 1.551 Lücken. Der größte gemessene Versatz der Sprechzeilen war 21,38 ms.
+Die drei kleinen Filmkopien enthielten 63 Einblendungen. Bei der unabhängigen Prüfung stimmten 2.730 Bilder mit Untertitel und 1.974 Bilder ohne Text. 189 simulierte Abweichungen wurden erkannt.
 
 **Offen**
 
@@ -1580,9 +1580,9 @@ Das Verfahren prüft das Schriftbild im vorgesehenen Zeitfenster. Es liest keine
 
 ### 86 · Beschädigte und unvollständige Medien.
 
-**Erfüllt** · [Masterplan, Z. 172](../../ZERO_MASTER_PLAN.md#L172)
+**Erfüllt** · Neuer Beleg · [Masterplan, Z. 172](../../ZERO_MASTER_PLAN.md#L172)
 
-Ungültige Manifeste, beschädigte Datenblöcke, fehlende Samples und unvollständige Archivnachweise werden zurückgewiesen.
+Ungültige Manifeste, beschädigte Datenblöcke, fehlende Samples und unvollständige Archivnachweise werden zurückgewiesen. Änderungen an Zeichnung, Timing und Dateinamen sowie fehlende, doppelte und vermischte Projektteile werden beim Öffnen abgewiesen.
 
 **Geltungsbereich**
 
@@ -1590,17 +1590,17 @@ Die technischen Prüfungen betreffen die unterstützten Dateitypen und gesichert
 
 **Code**
 
-`lib/videoExportCheckpoint.ts` Z. 88–147, `lib/fullSceneClips.ts` Z. 92–124, `lib/localVideoCompositor.ts` Z. 1603–1617
+`lib/videoExportCheckpoint.ts` Z. 88–147, `lib/fullSceneClips.ts` Z. 92–124, `lib/localVideoCompositor.ts` Z. 1603–1617, `src/zero/studio/celProject.ts` Z. 64–113
 
 **Tests**
 
-`tests/videoExportCheckpoint.test.ts`, `tests/fullSceneClips.test.ts`, `tests/mp4Tracks.test.ts`
+`tests/videoExportCheckpoint.test.ts`, `tests/fullSceneClips.test.ts`, `tests/mp4Tracks.test.ts`, `tests/celAnimation.test.ts`
 
 ### 87 · Kontrollierte Fehlerbehebung ausschließlich betroffener Komponenten.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 173](../../ZERO_MASTER_PLAN.md#L173)
 
-Ein betroffener Clip kann aus dem bestätigten Originalergebnis repariert werden. Szenenkorrekturen bekommen eine eigene Version. Die beiden kleinen Filme ließen sich aus den Originalen neu schneiden. Die Tonpakete blieben bytegleich. Die Prüfung lässt sich abbrechen und wiederholen.
+Ein betroffener Clip kann aus dem bestätigten Originalergebnis repariert werden. Szenenkorrekturen bekommen eine eigene Version. Die neun unklaren Stellen sind mit Nachbarbildern einzeln erreichbar. Eine auffällige Kamerabewegung löst keinen neuen Medienauftrag aus.
 
 **Offen**
 
@@ -1608,11 +1608,11 @@ Für beliebige Fehlerarten fehlt eine durchgängig gezielte Wiederherstellung. U
 
 **Code**
 
-`lib/directorClipJobs.ts` Z. 141–163, `components/FilmDirectorView.tsx` Z. 2020–2048, `server.ts` Z. 3443–3451, `src/zero/studio/compactMp4.ts` Z. 77–172, `src/zero/workspace/CaptionReview.tsx` Z. 68–113
+`lib/directorClipJobs.ts` Z. 141–163, `components/FilmDirectorView.tsx` Z. 2054–2082, `server.ts` Z. 3463–3471, `src/zero/studio/compactMp4.ts` Z. 77–172, `src/zero/workspace/CaptionReview.tsx` Z. 68–113, `src/zero/workspace/dialogueFindings.ts` Z. 3–45, `src/zero/workspace/LocalClipReview.tsx` Z. 20–86
 
 **Tests**
 
-`tests/archiveResumeIdentity.test.ts`, `tests/projectVideoRecovery.test.ts`, `tests/filmDirection.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/compactMp4Panel.integration.test.mjs`
+`tests/archiveResumeIdentity.test.ts`, `tests/projectVideoRecovery.test.ts`, `tests/filmDirection.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/compactMp4Panel.integration.test.mjs`, `tests/dialogueFindings.test.ts`, `tests/clipQuality.test.ts`
 
 ## Produktion und Export
 
@@ -1628,7 +1628,7 @@ Eine beliebige Idee ist noch kein verlässlich fertiger KI-Film mit nur einem Ti
 
 **Code**
 
-`components/FilmDirectorView.tsx` Z. 1565–1587, `components/FilmDirectorView.tsx` Z. 2630–2646, `lib/filmProductionPipeline.ts` Z. 99–148, `lib/filmProductionPipeline.ts` Z. 369–391
+`components/FilmDirectorView.tsx` Z. 1598–1620, `components/FilmDirectorView.tsx` Z. 2674–2690, `lib/filmProductionPipeline.ts` Z. 99–148, `lib/filmProductionPipeline.ts` Z. 369–391
 
 **Tests**
 
@@ -1646,7 +1646,7 @@ Eine ausdrücklich gewählte Dauer darf den Standard ändern.
 
 **Code**
 
-`components/FilmDirectorView.tsx` Z. 224–242, `server.ts` Z. 2989–2999, `lib/productionSpecification.ts` Z. 40–64
+`components/FilmDirectorView.tsx` Z. 227–245, `server.ts` Z. 2990–3003, `lib/productionSpecification.ts` Z. 44–68
 
 **Tests**
 
@@ -1672,9 +1672,9 @@ Bestätigt ist die Grenze. Über 120 Sekunden braucht der gesprochene Export den
 
 ### 91 · Automatische Szenenaufteilung.
 
-**Erfüllt** · [Masterplan, Z. 188](../../ZERO_MASTER_PLAN.md#L188)
+**Erfüllt** · Neuer Beleg · [Masterplan, Z. 188](../../ZERO_MASTER_PLAN.md#L188)
 
-Fehlt ein eigener Zeitplan, teilt ZERO nach Dauer und Produktionsmodus auf. Restsekunden werden verteilt.
+Fehlt ein eigener Zeitplan, teilt ZERO nach Dauer und Produktionsmodus auf. Restsekunden werden verteilt. Eine vollständig angegebene Anime-Sequenz erhält exakt acht Einstellungen zu je zehn Sekunden. Der Test mit 120 Einstellungen endete bei 1.200 Sekunden.
 
 **Geltungsbereich**
 
@@ -1682,35 +1682,35 @@ Der Vollclip-Modus ist auf 120 Szenen und höchstens zehn Sekunden pro LTX-Clip 
 
 **Code**
 
-`server/filmDirectorProduction.ts` Z. 8–22, `server/offlineFilmDraft.ts` Z. 129–135, `server/offlineFilmDraft.ts` Z. 177–191, `src/zero/core/mediaContracts.ts` Z. 2–5
+`server/filmDirectorProduction.ts` Z. 8–22, `server/offlineFilmDraft.ts` Z. 129–135, `server/offlineFilmDraft.ts` Z. 177–191, `src/zero/core/mediaContracts.ts` Z. 2–5, `src/zero/compiler/cinematicShots.ts` Z. 114–142
 
 **Tests**
 
-`tests/filmDirectorProduction.test.ts`, `tests/offlineFilmDraft.test.ts`, `tests/fullSceneProduction.test.mjs`
+`tests/filmDirectorProduction.test.ts`, `tests/offlineFilmDraft.test.ts`, `tests/fullSceneProduction.test.mjs`, `tests/cinematicShots.test.ts`
 
 ### 92 · Hochformat 9:16 und Querformat 16:9.
 
-**Erfüllt** · [Masterplan, Z. 189](../../ZERO_MASTER_PLAN.md#L189)
+**Erfüllt** · Neuer Beleg · [Masterplan, Z. 189](../../ZERO_MASTER_PLAN.md#L189)
 
-Die Auswahl wechselt Breite und Höhe für Hochformat und Querformat. Der Export vergleicht seine tatsächlichen Abmessungen.
+Die Auswahl wechselt Breite und Höhe für Hochformat und Querformat. Der Export vergleicht seine tatsächlichen Abmessungen. Die Zeichenfolge wurde im Hoch- und Querformat exportiert. Bei neuen Querformatprojekten fordert ZERO für LTX 2.3 768 × 512 Pixel und für LTX 2.5 Audio 16:9 bei 512p an.
 
 **Geltungsbereich**
 
-Belegt sind 9:16 und 16:9.
+Die tatsächlich vom Anbieter gelieferte Auflösung wurde nicht geprüft. 768 × 512 erfordert für die 16:9-Ausgabe einen Beschnitt.
 
 **Code**
 
-`lib/productionSpecification.ts` Z. 140–152, `lib/localVideoCompositor.ts` Z. 464–478
+`lib/productionSpecification.ts` Z. 145–156, `lib/localVideoCompositor.ts` Z. 464–478, `lib/zeroGpuContracts.ts` Z. 14–33, `lib/productionSpecification.ts` Z. 172–183, `src/zero/studio/celMovie.ts` Z. 75–126
 
 **Tests**
 
-`tests/productionSpecification.test.ts`, `tests/localVideoCompositorRecorder.integration.test.mjs`
+`tests/productionSpecification.test.ts`, `tests/localVideoCompositorRecorder.integration.test.mjs`, `tests/zeroGpuContracts.test.ts`, `tests/celAnimation.test.ts`
 
 ### 93 · Full HD als Zielqualität.
 
-**Erfüllt** · [Masterplan, Z. 190](../../ZERO_MASTER_PLAN.md#L190)
+**Erfüllt** · Neuer Beleg · [Masterplan, Z. 190](../../ZERO_MASTER_PLAN.md#L190)
 
-Standardziel ist 1080 × 1920 oder 1920 × 1080. Der Export prüft das dekodierte Ergebnis.
+Standardziel ist 1080 × 1920 oder 1920 × 1080. Der Export prüft das dekodierte Ergebnis. Beide Browser erzeugten aus eigenen Zeichnungen 1.920 × 1.080 sowie 1.080 × 1.920 Pixel. Die Ausgangsdetails hängen von der Zeichnung ab.
 
 **Geltungsbereich**
 
@@ -1718,17 +1718,17 @@ Ab 600 Sekunden wechselt das iPhone zum Speicherschutz auf 720p. Bestimmte Auswe
 
 **Code**
 
-`lib/localVideoCompositor.ts` Z. 467–477, `lib/localVideoCompositor.ts` Z. 1151–1157, `lib/localVideoCompositor.ts` Z. 1626–1632
+`lib/localVideoCompositor.ts` Z. 467–477, `lib/localVideoCompositor.ts` Z. 1151–1157, `lib/localVideoCompositor.ts` Z. 1626–1632, `src/zero/studio/celMovie.ts` Z. 71–125
 
 **Tests**
 
-`tests/localVideoCompositorRecorder.integration.test.mjs`, `tests/videoRecorderProfiles.test.ts`
+`tests/localVideoCompositorRecorder.integration.test.mjs`, `tests/videoRecorderProfiles.test.ts`, `tests/celAnimation.test.ts`
 
 ### 94 · H.264/AAC-kompatibler MP4-Export.
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 191](../../ZERO_MASTER_PLAN.md#L191)
 
-Alle drei Testfilme enthalten H.264-Bild und AAC-Ton mit 48 kHz. Die 720p-Kopie prüft die ursprünglichen Tonpakete einzeln. Die beiden neuen Kopien liegen als H.264 mit 720 × 1.280 Pixeln, 24 Bildern pro Sekunde und den ursprünglichen AAC-Paketen vor.
+Alle drei Testfilme enthalten H.264-Bild und AAC-Ton mit 48 kHz. Die 720p-Kopie prüft die ursprünglichen Tonpakete einzeln. Drei kleine Dialogfilme verwenden H.264 mit AAC. Zeichnungen werden getrennt als stumme H.264-Szene ausgegeben.
 
 **Geltungsbereich**
 
@@ -1736,17 +1736,17 @@ Erfordert verfügbare Encoder und erfolgreiche technische Abnahme. Ein WebM zäh
 
 **Code**
 
-`lib/browserAacExport.ts` Z. 10–45, `lib/mp4Tracks.ts` Z. 295–346, `src/zero/studio/compactMp4.ts` Z. 55–83, `src/zero/studio/compactMp4.ts` Z. 112–173, `src/zero/studio/compactMp4.ts` Z. 58–172, `src/zero/studio/captionChanges.ts` Z. 6–67
+`lib/browserAacExport.ts` Z. 10–45, `lib/mp4Tracks.ts` Z. 295–346, `src/zero/studio/compactMp4.ts` Z. 55–83, `src/zero/studio/compactMp4.ts` Z. 112–173, `src/zero/studio/compactMp4.ts` Z. 58–172, `src/zero/studio/captionChanges.ts` Z. 6–67, `src/zero/studio/celMovie.ts` Z. 34–71
 
 **Tests**
 
-`tests/mp4RealMedia.test.ts`, `tests/mp4Tracks.test.ts`, `tests/localVideoCompositorRecorder.integration.test.mjs`, `tests/compactMp4.test.ts`, `tests/captionChanges.test.ts`, `tests/captionReview.integration.test.mjs`
+`tests/mp4RealMedia.test.ts`, `tests/mp4Tracks.test.ts`, `tests/localVideoCompositorRecorder.integration.test.mjs`, `tests/compactMp4.test.ts`, `tests/captionChanges.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/celAnimation.test.ts`
 
 ### 95 · Speicheroptimierung für das iPhone.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 192](../../ZERO_MASTER_PLAN.md#L192)
 
-Der Browser schreibt in begrenzten Blöcken. Die optionale Kopie verwendet das fertige Original und bricht vor der Grenze von 20.000.000 Byte ab. Die verkleinerten Filme haben 12.610.555 und 12.446.619 Byte. Auch beide ZIPs mit Aufnahmen und Texten bleiben einzeln unter 20 MB.
+Der Browser schreibt in begrenzten Blöcken. Die optionale Kopie verwendet das fertige Original und bricht vor der Grenze von 20.000.000 Byte ab. Die beiden Küstenfolgen und der kurze dritte Film liegen jeweils unter 20 MB. Größere Zeichenprojekte werden für die Sicherung in Teile unter 20 MB getrennt.
 
 **Offen**
 
@@ -1754,17 +1754,17 @@ Spitzenverbrauch und Absturzfreiheit unter realem iOS-Speicherdruck bleiben zu m
 
 **Code**
 
-`lib/videoChunkSink.ts` Z. 110–166, `lib/videoFramePlan.ts` Z. 101–120, `src/zero/studio/compactMp4.ts` Z. 12–55, `src/zero/studio/compactMp4.ts` Z. 101–173, `src/zero/studio/compactMp4.ts` Z. 77–172, `src/zero/memory/previewExport.ts` Z. 8–56
+`lib/videoChunkSink.ts` Z. 110–166, `lib/videoFramePlan.ts` Z. 101–120, `src/zero/studio/compactMp4.ts` Z. 12–55, `src/zero/studio/compactMp4.ts` Z. 101–173, `src/zero/studio/compactMp4.ts` Z. 77–172, `src/zero/memory/previewExport.ts` Z. 8–56, `src/zero/studio/celProject.ts` Z. 11–70
 
 **Tests**
 
-`tests/compactMp4.test.ts`, `tests/videoChunkSink.test.ts`, `tests/videoFramePlan.test.ts`, `tests/compactMp4Panel.integration.test.mjs`, `tests/previewExport.test.ts`
+`tests/compactMp4.test.ts`, `tests/videoChunkSink.test.ts`, `tests/videoFramePlan.test.ts`, `tests/compactMp4Panel.integration.test.mjs`, `tests/previewExport.test.ts`, `tests/celAnimation.test.ts`
 
 ### 96 · Zuverlässiges Speichern und Teilen.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 193](../../ZERO_MASTER_PLAN.md#L193)
 
-Die kompakte Kopie wird separat geprüft und erst nach einem zweiten Tipp übergeben. Abbruch und Hintergrundwechsel lassen das Original verfügbar. WebKit und Chromium öffneten beide separat gesicherten Filmpakete und konnten MP4 und einzelne WAV-Dateien lokal ausgeben. Auch nach einem erzwungenen Abspielabbruch blieben die Dateien verfügbar. Eine erneute Prüfung im selben Tab war erfolgreich.
+Die kompakte Kopie wird separat geprüft und erst nach einem zweiten Tipp übergeben. Abbruch und Hintergrundwechsel lassen das Original verfügbar. WebKit und Chromium konnten die MP4 der eigenen Zeichnungen laden und die Zeichnungen aus einer Projektdatei wiederherstellen.
 
 **Offen**
 
@@ -1772,17 +1772,17 @@ Offen bleiben das echte iPhone, die letzte Übergabe an Dateien oder Fotos und d
 
 **Code**
 
-`src/zero/workspace/CompactMp4Panel.tsx` Z. 38–123, `components/FilmDirectorView.tsx` Z. 3241–3286, `lib/videoExport.ts` Z. 60–131, `lib/videoShareLifecycle.ts` Z. 30–87, `src/zero/workspace/CompactMp4Panel.tsx` Z. 22–124, `src/zero/workspace/CaptionReview.tsx` Z. 68–113
+`src/zero/workspace/CompactMp4Panel.tsx` Z. 38–123, `components/FilmDirectorView.tsx` Z. 3292–3337, `lib/videoExport.ts` Z. 60–131, `lib/videoShareLifecycle.ts` Z. 30–87, `src/zero/workspace/CompactMp4Panel.tsx` Z. 22–124, `src/zero/workspace/CaptionReview.tsx` Z. 68–113, `src/zero/workspace/CelAnimationPanel.tsx` Z. 22–54, `src/zero/studio/celProject.ts` Z. 24–113
 
 **Tests**
 
-`tests/videoExport.test.ts`, `tests/videoShareLifecycle.test.ts`, `tests/videoDownloadLease.test.ts`, `tests/compactMp4Panel.integration.test.mjs`, `tests/captionReview.integration.test.mjs`
+`tests/videoExport.test.ts`, `tests/videoShareLifecycle.test.ts`, `tests/videoDownloadLease.test.ts`, `tests/compactMp4Panel.integration.test.mjs`, `tests/captionReview.integration.test.mjs`, `tests/celAnimation.test.ts`
 
 ### 97 · Technische Prüfung der fertigen Ausgabedatei.
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 194](../../ZERO_MASTER_PLAN.md#L194)
 
-Das Studio prüft Spuren, Zeitachsen und drei decodierte Bilder. Bei kleinen Kopien prüft es zusätzlich Dateigröße, Bildzahl, Abmessungen und Tonpakete. Nach der Ausgabe kann ZERO Sprechzeilen und Rollenbilder prüfen und die Untertitel an Wechseln mit dem großen Original vergleichen. Die Einzelbildansicht verwirft Lücken, falsche Zeitstempel und vertauschte Bilder.
+Das Studio prüft Spuren, Zeitachsen und drei decodierte Bilder. Bei kleinen Kopien prüft es zusätzlich Dateigröße, Bildzahl, Abmessungen und Tonpakete. Das Studio prüft Sprechfenster, Mundstellungen und Untertitelwechsel bei geeigneten Filmen. Die Zeichenfolge wird vollständig dekodiert.
 
 **Geltungsbereich**
 
@@ -1790,17 +1790,17 @@ Das ist eine technische Freigabe. Künstlerische Qualität wird unabhängig bewe
 
 **Code**
 
-`lib/localVideoCompositor.ts` Z. 1603–1635, `lib/mp4Timeline.ts` Z. 527–548, `lib/browserVideoDecode.ts` Z. 238–295, `src/zero/studio/compactMp4.ts` Z. 127–173, `src/zero/studio/compareCaptions.ts` Z. 40–135, `src/zero/studio/inspectDialogueMovie.ts` Z. 64–145, `src/zero/studio/dialogueFrames.ts` Z. 9–79
+`lib/localVideoCompositor.ts` Z. 1603–1635, `lib/mp4Timeline.ts` Z. 527–548, `lib/browserVideoDecode.ts` Z. 238–295, `src/zero/studio/compactMp4.ts` Z. 127–173, `src/zero/studio/compareCaptions.ts` Z. 40–135, `src/zero/studio/inspectDialogueMovie.ts` Z. 65–169, `src/zero/studio/dialogueFrames.ts` Z. 9–79, `src/zero/studio/dialogueContrast.ts` Z. 10–105, `src/zero/workspace/dialogueFindings.ts` Z. 3–45, `src/zero/studio/celMovie.ts` Z. 35–69
 
 **Tests**
 
-`tests/mp4Tracks.test.ts`, `tests/mp4RealMedia.test.ts`, `tests/browserVideoDecode.test.ts`, `tests/compactMp4.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/dialogueInspection.test.ts`, `tests/dialogueFrames.test.ts`
+`tests/mp4Tracks.test.ts`, `tests/mp4RealMedia.test.ts`, `tests/browserVideoDecode.test.ts`, `tests/compactMp4.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/dialogueInspection.test.ts`, `tests/dialogueFrames.test.ts`, `tests/dialogueContrast.test.ts`, `tests/dialogueFindings.test.ts`, `tests/celAnimation.test.ts`
 
 ### 98 · Erhaltung sämtlicher abgeschlossener Produktionsschritte.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 195](../../ZERO_MASTER_PLAN.md#L195)
 
-Die Regie kann gesicherte Aufnahmen wiederverwenden. Kopieren lässt das fertige Original bestehen. Die Plandatei bewahrt zusätzlich die Texte. Für beide Dialogfolgen wurden Film, Drehbuch und Einzelaufnahmen aus der getrennten Neon-Sicherung vollständig zurückgelesen.
+Die Regie kann gesicherte Aufnahmen wiederverwenden. Kopieren lässt das fertige Original bestehen. Die Plandatei bewahrt zusätzlich die Texte. Die zwei gesicherten Filmpakete wurden aus Neon zurückgelesen. Eigene Zeichnungen bleiben bis zum ausdrücklichen Sichern lokal.
 
 **Offen**
 
@@ -1808,8 +1808,8 @@ Für jeden abgeschlossenen Teilschritt nach Geräteverlust oder gelöschtem Brow
 
 **Code**
 
-`lib/filmProductionPipeline.ts` Z. 313–345, `lib/videoExportCheckpoint.ts` Z. 323–355, `lib/filmProgressCheckpoint.ts` Z. 37–53, `src/zero/memory/previewExport.ts` Z. 8–56, `lib/videoExportCheckpoint.ts` Z. 323–401, `src/zero/memory/seriesRoles.ts` Z. 69–106
+`lib/filmProductionPipeline.ts` Z. 313–345, `lib/videoExportCheckpoint.ts` Z. 323–355, `lib/filmProgressCheckpoint.ts` Z. 37–53, `src/zero/memory/previewExport.ts` Z. 8–56, `lib/videoExportCheckpoint.ts` Z. 323–401, `src/zero/memory/seriesRoles.ts` Z. 69–106, `src/zero/studio/celProject.ts` Z. 24–113
 
 **Tests**
 
-`tests/productionResumeContracts.test.ts`, `tests/episodeCheckpointAssembly.test.mjs`, `tests/videoExportCheckpoint.test.ts`, `tests/previewExport.test.ts`, `tests/seriesRoles.test.ts`
+`tests/productionResumeContracts.test.ts`, `tests/episodeCheckpointAssembly.test.mjs`, `tests/videoExportCheckpoint.test.ts`, `tests/previewExport.test.ts`, `tests/seriesRoles.test.ts`, `tests/celAnimation.test.ts`
