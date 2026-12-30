@@ -1,4 +1,5 @@
 import type { Exterior } from './stageLocation.ts';
+import { COASTAL_SUN_X, paintCoastalLight, type CoastalLens } from '../src/zero/studio/coastalLight.ts';
 
 type Vec = [number, number, number];
 type Project = (point: Vec) => { x: number; y: number; depth: number } | null;
@@ -6,20 +7,24 @@ type Project = (point: Vec) => { x: number; y: number; depth: number } | null;
 // Distances are in the same world units as the actors. Distant scenery is
 // drawn back-to-front, without a second full-resolution canvas or texture.
 export function paintLandscape(ctx: CanvasRenderingContext2D, width: number, height: number,
-  exterior: Exterior, timeOfDay: string, seconds: number, project: Project) {
+  exterior: Exterior, timeOfDay: string, seconds: number, project: Project, fieldLens?:CoastalLens) {
   const night = /nacht|mond|night/i.test(timeOfDay);
   const twilight = /dämmer|abend|dusk|sunset/i.test(timeOfDay);
   const sunrise = !night && !twilight && /morgen|dawn|sunrise/i.test(timeOfDay);
   const sea = exterior === 'harbor' || exterior === 'coast';
   const horizon = project([0, 0, 900])?.y ?? height * .38;
-  const sun = project([7, sunrise ? 4.8 + .024*Math.min(45,seconds) : twilight ? 8 : 13, 74]) ?? { x: width * .74, y: height * .26 };
+  const field=sea && fieldLens && paintCoastalLight(ctx,width,height,fieldLens,seconds,night?3:twilight?2:sunrise?1:0);
+  const solarX = field ? COASTAL_SUN_X : 7;
+  const sun = project([solarX, sunrise ? 4.8 + .024*Math.min(45,seconds) : twilight ? 8 : 13, 74]) ?? { x: width * .74, y: height * .26 };
   const radius = Math.min(width, height) * (night ? .042 : .055);
-  const sky = ctx.createLinearGradient(0, 0, 0, Math.max(horizon, 1));
-  sky.addColorStop(0, night ? '#0f1734' : twilight ? '#253257' : sunrise ? '#365675' : '#216292');
-  sky.addColorStop(.58, night ? '#254366' : twilight ? '#a0708a' : sunrise ? '#e99a7c' : '#88bbcf');
-  sky.addColorStop(1, night ? '#588798' : twilight ? '#ffb474' : sunrise ? '#ffe095' : '#ffe4b9');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, width, height);
+  if (!field) {
+    const sky = ctx.createLinearGradient(0, 0, 0, Math.max(horizon, 1));
+    sky.addColorStop(0, night ? '#0f1734' : twilight ? '#253257' : sunrise ? '#365675' : '#216292');
+    sky.addColorStop(.58, night ? '#254366' : twilight ? '#a0708a' : sunrise ? '#e99a7c' : '#88bbcf');
+    sky.addColorStop(1, night ? '#588798' : twilight ? '#ffb474' : sunrise ? '#ffe095' : '#ffe4b9');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, width, height);
+  }
   if (night) {
     for (let i = 1; i < 62; i++) {
       const star = project([((i * 43) % 97) - 48, 3 + i * 19 % 41, 81]);
@@ -77,12 +82,14 @@ export function paintLandscape(ctx: CanvasRenderingContext2D, width: number, hei
     }
   }
   if (sea) {
-    const water = ctx.createLinearGradient(0, horizon, 0, height);
-    water.addColorStop(0, night ? '#47758a' : twilight ? '#b18481' : sunrise ? '#ffb774' : '#8dbec3');
-    water.addColorStop(.33, night ? '#1a374e' : sunrise ? '#656c82' : '#286379');
-    water.addColorStop(1, '#0f2a40');
-    ctx.fillStyle = water;
-    ctx.fillRect(0, horizon, width, height - horizon);
+    if (!field) {
+      const water = ctx.createLinearGradient(0, horizon, 0, height);
+      water.addColorStop(0, night ? '#47758a' : twilight ? '#b18481' : sunrise ? '#ffb774' : '#8dbec3');
+      water.addColorStop(.33, night ? '#1a374e' : sunrise ? '#656c82' : '#286379');
+      water.addColorStop(1, '#0f2a40');
+      ctx.fillStyle = water;
+      ctx.fillRect(0, horizon, width, height - horizon);
+    }
     for (let i = 0; i < 115; i++) {
       const z = 2 + (i % 29) ** 2 * .05;
       const x = (z + 4) * (((i * .618034) % 1) - .5) * 1.8;
@@ -97,7 +104,7 @@ export function paintLandscape(ctx: CanvasRenderingContext2D, width: number, hei
       // wavelet separately to keep the highlights aligned with the sun.
       for (let i = 0; i < 50; i++) {
         const z=4.4+i*.22+i*i*.018;
-        const center=(z+4)*7/78+.15*Math.sin(i*5.2+seconds*1.72);
+        const center=(z+4)*solarX/78+.15*Math.sin(i*5.2+seconds*1.72);
         const y=-.13+.021*Math.sin(i+seconds*1.59);
         const w=(z+4)*(.017+.009*Math.sin(i*2.4+seconds*1.45));
         polygon(night ? '#bdebf39c' : '#fff3b6b0', [[center-w,y,z],[center+w,y,z],[center+w*.15,y+.019,z+.12]]);

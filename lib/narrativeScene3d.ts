@@ -3,6 +3,7 @@ import { paintSignalRoom } from '../src/zero/studio/signalRoom.ts';
 import { dialogueCamera } from '../src/zero/studio/dialogueCamera.ts';
 import { articulateHand, dialogueExpression, dialogueReach, sculptFace } from '../src/zero/studio/facialPerformance.ts';
 import { paintLandscape } from './stageLandscape.ts';
+import { hasCoastalLight } from '../src/zero/studio/coastalLight.ts';
 import { compileEnsemble, ensembleAt, ensembleCamera, stageCharacterLook, ensembleListener, ensembleHandTarget, ensembleExpression, type EnsembleVoice } from './ensembleStage.mjs';
 import { actorBodyAt, solveMotionLimb, actorPhonemeAt, groundContactMode, solveGroundedLimb } from './actorMotionTrack.mjs';
 import { actorFaceAt } from './actorFaceTrack.mjs';
@@ -179,6 +180,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     ? dialogueCamera(placements,ensembleVoice.shot) : undefined;
   const lens=dialogue ?? groupCamera;
   const camera=narrativeCamera3d(width,height,lens.eye,lens.target);
+  const coastalLens=(exterior==='harbor'||exterior==='coast') && hasCoastalLight(context) ? camera : undefined;
   const room:Face[]=[],props:Face[]=[],actor:Face[]=[];
   if (station) {
     if (station==='harbor-window') {
@@ -211,7 +213,8 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
       };
       for (let i=0; i<32; i++) {
         const left=beach(i*.5-8),right=beach(i*.5-7.5);
-        const bands=[rgb(212,168,113),rgb(165,119,84),rgb(231,233,206),rgb(75,147,153)];
+        const bands=[rgb(212,168,113),rgb(165,119,84),rgb(231,233,206)];
+        if(!coastalLens) bands.push(rgb(75,147,153));
         for(let j=0;j<bands.length;j++)face(room,[left[j],right[j],right[j+1],left[j+1]],bands[j]);
       }
       for (let i=0;i<15;i++) {
@@ -425,7 +428,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   ctx.save();
   try{
     if (station) paintSignalRoom(ctx,width,height,station,timeOfDay,t,point=>projectNarrativePoint(camera,point));
-    else if (exterior) paintLandscape(ctx,width,height,exterior,timeOfDay,t,point=>projectNarrativePoint(camera,point));
+    else if (exterior) paintLandscape(ctx,width,height,exterior,timeOfDay,t,point=>projectNarrativePoint(camera,point),coastalLens);
     else { ctx.fillStyle='#192537';ctx.fillRect(0,0,width,height); }
     paint(ctx,camera,room,true,lighting);
     for(const point of placements.length?placements:[{x,z}]){const shadow=projectNarrativePoint(camera,[point.x,0.015,point.z]);if(shadow){ctx.fillStyle='rgba(0,0,0,.32)';ctx.beginPath();ctx.ellipse(shadow.x,shadow.y,width*0.105,width*0.031,0,0,Math.PI*2);ctx.fill();}}

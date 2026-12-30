@@ -332,7 +332,10 @@
         "src/zero/studio/speechClock.ts",
         "tests/speechClock.test.ts",
         "src/zero/studio/facialPerformance.ts",
-        "tests/facialPerformance.test.ts"
+        "tests/facialPerformance.test.ts",
+        "src/zero/studio/coastalLight.ts",
+        "src/zero/studio/coastalWeights.ts",
+        "tests/coastalLight.test.ts"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -415,7 +418,8 @@
         "tests/productionMedia.test.ts",
         "tests/speechSpectrum.test.ts",
         "tests/speechClock.test.ts",
-        "tests/facialPerformance.test.ts"
+        "tests/facialPerformance.test.ts",
+        "tests/coastalLight.test.ts"
       ]
     },
     {
@@ -1039,7 +1043,10 @@
         "tools/development/turbo.test.mjs",
         "tools/development/speech/vowels.mjs",
         "tools/development/speech/learn.py",
-        "tools/development/speech/validate.mjs"
+        "tools/development/speech/validate.mjs",
+        "tools/development/coast/learn.py",
+        "tools/development/coast/validate.mjs",
+        "docs/development/zero-coastal-light.md"
       ],
       "tests": [
         "tests/developmentReplay.test.mjs",

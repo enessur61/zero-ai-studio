@@ -1,6 +1,7 @@
 import { resolveNarrativeAction, type NarrativeAction } from '../../../lib/narrativeActionIntent.ts';
 import { compileEnsemble, selectEnsembleSpatialInteraction } from '../../../lib/ensembleStage.mjs';
 import { leadingFilmStyleDirections } from '../../../lib/filmStyleIntent.ts';
+import { wantsCoastalLight, COASTAL_LIGHT_CUE } from '../studio/coastalLight.ts';
 
 interface Scene {
   id: string;
@@ -138,6 +139,7 @@ export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], option
       }
     }
     if (!cues.length) return scene;
+    if (render==='Raum 3D' && options.offlineOnly && wantsCoastalLight(authored)) cues.push(COASTAL_LIGHT_CUE);
     const prefix = prompt.trim();
     const videoPrompt = `${prefix}${/[.!?]$/u.test(prefix) ? '' : '.'} ${cues.join(' ')}`;
     if (videoPrompt.length > MAX_PROMPT || (tool === 'ensemble-3d' && !compileEnsemble(videoPrompt, scene.characterIds, resolveNarrativeAction(videoPrompt)))) return scene;
