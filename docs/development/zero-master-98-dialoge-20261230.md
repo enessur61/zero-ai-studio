@@ -1,14 +1,14 @@
 # ZERO AI Studio · Die 98 Ziele mit japanischer Anime-Regie
 
-30. Dezember 2026 · Geprüfter Produktcode `1fabfdf9df8a90db70c3183acb2c0d9c881d99d7`
+30. Dezember 2026 · Geprüfter Produktcode `adf822504cec6863169bad9de79d693796f7940f`
 
 **40 Ziele sind im angegebenen Umfang erfüllt, 58 teilweise umgesetzt.** Bei 59 Zielen ändert sich die Begründung oder die Grenze der Prüfung. Die Einstufungen der [vorherigen Prüfung](zero-master-98-stand-20261230.md) bleiben bestehen. Die 98 Punkte stammen unverändert aus den Abschnitten 2 bis 11 des [Masterplans](../../ZERO_MASTER_PLAN.md). Die sieben phasenübergreifenden Abnahmen V24 bis V30 stehen im [Entwicklungsprotokoll](../../ZERO_PROGRESS.md).
 
-Für jeden Punkt nennt die Liste den Befund, den noch offenen Nachweis oder die Grenze des Tests, die Fundstellen und die ausgeführten Tests. Die Verweise betreffen 138 Implementierungsdateien und 135 Testdateien dieses Stands. Die Tests belegen die genannten Teilfunktionen. Qualitätsurteile über natürliche Sprache, freie Kamerabewegungen und einen vollständigen iPhone-Durchlauf bleiben gesonderte Abnahmen.
+Für jeden Punkt nennt die Liste den Befund, den noch offenen Nachweis oder die Grenze des Tests, die Fundstellen und die ausgeführten Tests. Die Verweise betreffen 142 Implementierungsdateien und 136 Testdateien dieses Stands. Die Tests belegen die genannten Teilfunktionen. Qualitätsurteile über natürliche Sprache, freie Kamerabewegungen und einen vollständigen iPhone-Durchlauf bleiben gesonderte Abnahmen.
 
 ## Schwerpunkte
 
-- **Punkte 10–14, 17 und 62.** Für eine eigene japanische Anime-Geschichte liegen acht Einstellungen, Figurenmerkmale, Licht und Bildregie vor. Das Studio kann eigene Zeichnungen mit einem Hintergrund zu einem stummen H.264-Clip von bis zu zehn Sekunden zusammensetzen. In WebKit und Chromium wurden 584 Bilder aus acht Exporten unabhängig kontrolliert. Für die automatische Erzeugung einer ganzen Anime-Folge fehlt ein freigegebener Lauf und die visuelle Abnahme.
+- **Punkte 10–14, 17 und 62.** Für eine eigene japanische Anime-Geschichte liegen acht Einstellungen, Figurenmerkmale, Licht und Bildregie vor. Das Studio kann eigene Zeichnungen mit einem Hintergrund zu einem stummen H.264-Clip von bis zu zehn Sekunden zusammensetzen. In WebKit und Chromium wurden 584 Bilder aus acht Exporten unabhängig kontrolliert. Im Schnitt mit zehn technischen Ausgaben waren alle 4.416 H.264-Pakete identisch mit der gewählten Reihenfolge der Quellen. Die Sprachaufnahme lag bei beiden achtzigsekündigen Proben an der gewählten Einstellung. Für die automatische Erzeugung einer ganzen Anime-Folge fehlt ein freigegebener Lauf und die visuelle Abnahme.
 - **Punkte 20–38 und 83–84.** Beide Browser bestätigten 35 Sprechzeilen und 27 Rollenbilder in zwei 3D-Testfilmen. Bei Jaro passten 86 von 90 Öffnungen und 41 von 43 Formvergleichen. Bei Ida passten neun von zehn Prüfungen im lauten Abschnitt und vier von sechs in der Pause. Neun Stellen bleiben insgesamt unklar. Ein weiterer technischer Test mit Mira und Ben deckt acht Zeilen mit zwei anderen Stimmen ab. Die Prüfung zeigt Ausschnitte an. Eine automatische Reparatur gibt es noch nicht.
 - **Punkte 48, 85 und 94–98.** Der neue Schnitt schützt Untertitelwechsel beim Verkleinern passender Exporte. Eine getrennte Prüfung verglich die Schrift in 4.704 Einzelbildern dreier verkleinerter Testfilme mit den zugehörigen Originalen. 2.730 Bilder enthielten Text und 1.974 lagen in vorgesehenen Lücken. Das ist eine Kontrolle der Bildform. Der Wortlaut wurde dabei nicht per Texterkennung geprüft.
 
@@ -28,7 +28,7 @@ Für jeden Punkt nennt die Liste den Befund, den noch offenen Nachweis oder die 
 | Produktion und Export | 7 | 4 | 11 |
 | **Alle** | **40** | **58** | **98** |
 
-SHA-256 der kompakten JSON-Liste in `Pruefung/Aktuell/ZERO-98-Dialoge.json` im Quellpaket ist `e85465ff9e7df11fca0ee826f2605317ad6096a19039374ab8558097453e1442`.
+SHA-256 der kompakten JSON-Liste in `Pruefung/Aktuell/ZERO-98-Dialoge.json` im Quellpaket ist `0045010f7623bfba231de62e4fc036d50a6ef0962600eabada39ff6b52759e87`.
 
 ## Modellauswahl
 
@@ -72,7 +72,7 @@ Die automatische Wahl ist nicht für jede Erstellungsart mit einem tatsächlich 
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 19](../../ZERO_MASTER_PLAN.md#L19)
 
-Der Router trennt Text-, Medien- und Filmziele. Der Filmplan führt auch Musik, Animation und Export als Schritte. Die neue Einzelbildanimation erzeugt aus eigenen Zeichnungen lokal eine geprüfte MP4.
+Der Router trennt Text-, Medien- und Filmziele. Der Filmplan führt auch Musik, Animation und Export als Schritte. Eigene Zeichnungen werden zu stummen Szenen. Im Schnitt lassen sich die Szenen ohne erneute Videokompression mit einer eigenen Aufnahme verbinden.
 
 **Offen**
 
@@ -80,11 +80,11 @@ Für alle zehn Einsatzarten fehlt der durchgängige Nachweis der jeweils passend
 
 **Code**
 
-`src/zero/intelligence/goalRouter.ts` Z. 46–83, `server/zeroRouter.ts` Z. 66–118, `src/zero/compiler/infinityProductionPlan.ts` Z. 70–97, `src/zero/workspace/CelAnimationPanel.tsx` Z. 161–288, `src/zero/studio/celMovie.ts` Z. 71–126
+`src/zero/intelligence/goalRouter.ts` Z. 46–83, `server/zeroRouter.ts` Z. 66–118, `src/zero/compiler/infinityProductionPlan.ts` Z. 70–97, `src/zero/workspace/CelAnimationPanel.tsx` Z. 161–298, `src/zero/studio/celMovie.ts` Z. 71–126, `src/zero/workspace/CelCutPanel.tsx` Z. 48–140
 
 **Tests**
 
-`tests/infinityProductionPlan.test.ts`, `tests/zeroWorkspaceGoal.integration.test.mjs`, `tests/celAnimation.test.ts`
+`tests/infinityProductionPlan.test.ts`, `tests/zeroWorkspaceGoal.integration.test.mjs`, `tests/celAnimation.test.ts`, `tests/celCut.test.ts`
 
 ### 04 · Intelligente Kombination mehrerer spezialisierter Modelle.
 
@@ -454,7 +454,7 @@ Für Flüstern und die gesamte Gefühlspalette fehlt ein hörbarer Vergleich der
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 52](../../ZERO_MASTER_PLAN.md#L52)
 
-Der Mix verändert Lautstärkeverläufe und begrenzt die notwendige Beschleunigung langer Dialoge. Der Zeitabgleich bindet die Stimme an die passende Aufnahme im Szenenton.
+Der Mix verändert Lautstärkeverläufe und begrenzt die notwendige Beschleunigung langer Dialoge. Beim Schnitt lässt sich die eigene Aufnahme an eine Einstellung binden. Die Zeitprüfung berücksichtigt einen vom Decoder entfernten AAC-Vorlauf.
 
 **Offen**
 
@@ -462,11 +462,11 @@ Die natürliche Sprechgeschwindigkeit muss an unterschiedlichen Stimmen und Text
 
 **Code**
 
-`lib/voicePerformance.ts` Z. 5–28, `lib/voicePerformance.ts` Z. 43–73, `lib/voiceScenePlanning.ts` Z. 65–85, `lib/fitVoiceAudioBuffer.ts` Z. 5–139, `src/zero/studio/speechClock.ts` Z. 14–88
+`lib/voicePerformance.ts` Z. 5–28, `lib/voicePerformance.ts` Z. 43–73, `lib/voiceScenePlanning.ts` Z. 65–85, `lib/fitVoiceAudioBuffer.ts` Z. 5–139, `src/zero/studio/speechClock.ts` Z. 14–88, `src/zero/studio/celCutAudio.ts` Z. 11–72
 
 **Tests**
 
-`tests/voicePerformance.test.ts`, `tests/voiceScenePlanning.test.ts`, `tests/speechClock.test.ts`
+`tests/voicePerformance.test.ts`, `tests/voiceScenePlanning.test.ts`, `tests/speechClock.test.ts`, `tests/celCut.test.ts`
 
 ### 25 · Automatische Sprachregie entsprechend der Handlung.
 
@@ -1146,7 +1146,7 @@ Belegt ist die Auswahl im Produktionsplan. Die tatsächliche Herstellungsweise w
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 134](../../ZERO_MASTER_PLAN.md#L134)
 
-Alle Stile liefern eigene Vorgaben zu Inszenierung, Kamera und Erzählweise. Die Szenenerstellung verwendet diese Werte. Für japanischen Anime gibt es eine Regie mit sieben Szenentypen sowie einen separaten Weg für eigene Zeichnungen mit frei wählbarer Haltedauer.
+Alle Stile liefern eigene Vorgaben zu Inszenierung, Kamera und Erzählweise. Die Szenenerstellung verwendet diese Werte. Für japanischen Anime gibt es sieben Regiemuster, frei bestimmbare Bildhaltezeiten und die Montage eigener Sequenzen mit einer Tonaufnahme.
 
 **Offen**
 
@@ -1154,11 +1154,11 @@ Ein Regieprofil ersetzt keine technische Umsetzung jeder der 15 Produktionsarten
 
 **Code**
 
-`lib/filmStyleIntent.ts` Z. 24–49, `server.ts` Z. 3084–3093, `server.ts` Z. 3253–3263, `src/zero/compiler/cinematicShots.ts` Z. 16–104, `src/zero/studio/celAnimation.ts` Z. 10–28, `src/zero/studio/celMovie.ts` Z. 69–126
+`lib/filmStyleIntent.ts` Z. 24–49, `server.ts` Z. 3084–3093, `server.ts` Z. 3253–3263, `src/zero/compiler/cinematicShots.ts` Z. 16–104, `src/zero/studio/celAnimation.ts` Z. 10–28, `src/zero/studio/celMovie.ts` Z. 69–126, `src/zero/workspace/CelCutPanel.tsx` Z. 137–229
 
 **Tests**
 
-`tests/filmStyleIntent.test.ts`, `tests/productionSpecification.test.ts`, `tests/cinematicShots.test.ts`, `tests/celAnimation.test.ts`
+`tests/filmStyleIntent.test.ts`, `tests/productionSpecification.test.ts`, `tests/cinematicShots.test.ts`, `tests/celAnimation.test.ts`, `tests/celCut.test.ts`
 
 ### 63 · Geeignete kostenlose Modelle.
 
@@ -1292,7 +1292,7 @@ Für registrierte Produktionsaufträge belegt. Ein lokaler Browser-Export läuft
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 149](../../ZERO_MASTER_PLAN.md#L149)
 
-Stimmen und Szenenclips werden vor der Weiterverarbeitung gesichert. Bestätigte MP4-Dateien lassen sich aus einem Speicherpunkt wieder öffnen. Zeichenprojekte lassen sich mit allen Originalbildern und dem Zeitplan ausdrücklich sichern und wieder öffnen.
+Stimmen und Szenenclips werden vor der Weiterverarbeitung gesichert. Bestätigte MP4-Dateien lassen sich aus einem Speicherpunkt wieder öffnen. Zeichen- und Schnittprojekte lassen sich ausdrücklich in Dateien sichern. Originalclips, Reihenfolge und der Einsatz der optionalen Aufnahme bleiben dabei erhalten.
 
 **Geltungsbereich**
 
@@ -1300,11 +1300,11 @@ Vollständige Medien werden gesichert. Für ein abgebrochenes Einzelbild gibt es
 
 **Code**
 
-`lib/voiceCheckpoint.ts` Z. 35–73, `lib/filmProductionPipeline.ts` Z. 231–248, `lib/videoExportCheckpoint.ts` Z. 323–355, `src/zero/memory/previewExport.ts` Z. 8–56, `lib/videoExportCheckpoint.ts` Z. 167–211, `src/zero/studio/celProject.ts` Z. 24–113
+`lib/voiceCheckpoint.ts` Z. 35–73, `lib/filmProductionPipeline.ts` Z. 231–248, `lib/videoExportCheckpoint.ts` Z. 323–355, `src/zero/memory/previewExport.ts` Z. 8–56, `lib/videoExportCheckpoint.ts` Z. 167–211, `src/zero/studio/celProject.ts` Z. 24–113, `src/zero/studio/celCutProject.ts` Z. 19–69
 
 **Tests**
 
-`tests/voiceCheckpoint.test.ts`, `tests/videoExportCheckpoint.test.ts`, `tests/productionResumeContracts.test.ts`, `tests/previewExport.test.ts`, `tests/celAnimation.test.ts`
+`tests/voiceCheckpoint.test.ts`, `tests/videoExportCheckpoint.test.ts`, `tests/productionResumeContracts.test.ts`, `tests/previewExport.test.ts`, `tests/celAnimation.test.ts`, `tests/celCut.test.ts`
 
 ### 71 · Fortsetzbare Modelldownloads.
 
@@ -1382,7 +1382,7 @@ Nicht jeder übermittelte Auftrag lässt sich beim Anbieter pausieren oder zurü
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 154](../../ZERO_MASTER_PLAN.md#L154)
 
-Der unterbrochene erste Testfilm wurde aus gespeicherten Szenen fertiggestellt. Ein Planentwurf behält beim Neuladen seine Fassung. In WebKit und Chromium konnte ein gespeichertes Zeichenprojekt nach Neuladen wieder geöffnet und exportiert werden.
+Der unterbrochene erste Testfilm wurde aus gespeicherten Szenen fertiggestellt. Ein Planentwurf behält beim Neuladen seine Fassung. Beide Browser öffneten ein gespeichertes Zeichenprojekt und eine Schnittfassung nach dem Neuladen. Bei der Schnittfassung waren die erneut ausgegebenen Bild- und Tonpakete identisch.
 
 **Offen**
 
@@ -1390,11 +1390,11 @@ Safari-Suspendierung, Speicherbereinigung und echter App-Wechsel auf dem iPhone 
 
 **Code**
 
-`lib/studioSession.ts` Z. 36–71, `lib/filmProgressCheckpoint.ts` Z. 37–53, `src/zero/workspace/TaskCenter.tsx` Z. 107–126, `components/FilmDirectorView.tsx` Z. 3097–3110, `src/zero/memory/previewExport.ts` Z. 8–56, `lib/videoExportCheckpoint.ts` Z. 323–401, `src/zero/studio/celProject.ts` Z. 64–113
+`lib/studioSession.ts` Z. 36–71, `lib/filmProgressCheckpoint.ts` Z. 37–53, `src/zero/workspace/TaskCenter.tsx` Z. 107–126, `components/FilmDirectorView.tsx` Z. 3097–3110, `src/zero/memory/previewExport.ts` Z. 8–56, `lib/videoExportCheckpoint.ts` Z. 323–401, `src/zero/studio/celProject.ts` Z. 64–113, `src/zero/studio/celCutProject.ts` Z. 71–137
 
 **Tests**
 
-`tests/studioSession.test.ts`, `tests/filmProgressCheckpoint.test.mjs`, `tests/zeroTaskCenter.integration.test.mjs`, `tests/seriesPlanPanel.integration.test.mjs`, `tests/previewExport.test.ts`, `tests/celAnimation.test.ts`
+`tests/studioSession.test.ts`, `tests/filmProgressCheckpoint.test.mjs`, `tests/zeroTaskCenter.integration.test.mjs`, `tests/seriesPlanPanel.integration.test.mjs`, `tests/previewExport.test.ts`, `tests/celAnimation.test.ts`, `tests/celCut.test.ts`
 
 ### 76 · Wiederverwendung vollständig archivierter Medien.
 
@@ -1674,7 +1674,7 @@ Bestätigt ist die Grenze. Über 120 Sekunden braucht der gesprochene Export den
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 188](../../ZERO_MASTER_PLAN.md#L188)
 
-Fehlt ein eigener Zeitplan, teilt ZERO nach Dauer und Produktionsmodus auf. Restsekunden werden verteilt. Eine vollständig angegebene Anime-Sequenz erhält exakt acht Einstellungen zu je zehn Sekunden. Der Test mit 120 Einstellungen endete bei 1.200 Sekunden.
+Fehlt ein eigener Zeitplan, teilt ZERO nach Dauer und Produktionsmodus auf. Restsekunden werden verteilt. Für den Regieentwurf sind acht Einstellungen zu je zehn Sekunden vorgesehen. Eine technische Probe verband acht solche Clips zu 1.920 Bildern. Die Listenprüfung akzeptiert 120 Einstellungen zu je zehn Sekunden.
 
 **Geltungsbereich**
 
@@ -1682,11 +1682,11 @@ Der Vollclip-Modus ist auf 120 Szenen und höchstens zehn Sekunden pro LTX-Clip 
 
 **Code**
 
-`server/filmDirectorProduction.ts` Z. 8–22, `server/offlineFilmDraft.ts` Z. 129–135, `server/offlineFilmDraft.ts` Z. 177–191, `src/zero/core/mediaContracts.ts` Z. 2–5, `src/zero/compiler/cinematicShots.ts` Z. 114–142
+`server/filmDirectorProduction.ts` Z. 8–22, `server/offlineFilmDraft.ts` Z. 129–135, `server/offlineFilmDraft.ts` Z. 177–191, `src/zero/core/mediaContracts.ts` Z. 2–5, `src/zero/compiler/cinematicShots.ts` Z. 114–142, `src/zero/studio/celCut.ts` Z. 18–34
 
 **Tests**
 
-`tests/filmDirectorProduction.test.ts`, `tests/offlineFilmDraft.test.ts`, `tests/fullSceneProduction.test.mjs`, `tests/cinematicShots.test.ts`
+`tests/filmDirectorProduction.test.ts`, `tests/offlineFilmDraft.test.ts`, `tests/fullSceneProduction.test.mjs`, `tests/cinematicShots.test.ts`, `tests/celCut.test.ts`
 
 ### 92 · Hochformat 9:16 und Querformat 16:9.
 
@@ -1710,7 +1710,7 @@ Die tatsächlich vom Anbieter gelieferte Auflösung wurde nicht geprüft. 768 ×
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 190](../../ZERO_MASTER_PLAN.md#L190)
 
-Standardziel ist 1080 × 1920 oder 1920 × 1080. Der Export prüft das dekodierte Ergebnis. Beide Browser erzeugten aus eigenen Zeichnungen 1.920 × 1.080 sowie 1.080 × 1.920 Pixel. Die Ausgangsdetails hängen von der Zeichnung ab.
+Standardziel ist 1080 × 1920 oder 1920 × 1080. Der Export prüft das dekodierte Ergebnis. Einzelne Zeichensequenzen wurden in 1.920 × 1.080 und 1.080 × 1.920 Pixeln ausgegeben. Eine technische 80-Sekunden-Montage mit 1.920 × 1.080 Pixeln behielt in beiden Browsern die H.264-Daten der Clips bei.
 
 **Geltungsbereich**
 
@@ -1718,17 +1718,17 @@ Ab 600 Sekunden wechselt das iPhone zum Speicherschutz auf 720p. Bestimmte Auswe
 
 **Code**
 
-`lib/localVideoCompositor.ts` Z. 467–477, `lib/localVideoCompositor.ts` Z. 1151–1157, `lib/localVideoCompositor.ts` Z. 1626–1632, `src/zero/studio/celMovie.ts` Z. 71–125
+`lib/localVideoCompositor.ts` Z. 467–477, `lib/localVideoCompositor.ts` Z. 1151–1157, `lib/localVideoCompositor.ts` Z. 1626–1632, `src/zero/studio/celMovie.ts` Z. 71–125, `src/zero/studio/celCut.ts` Z. 45–70
 
 **Tests**
 
-`tests/localVideoCompositorRecorder.integration.test.mjs`, `tests/videoRecorderProfiles.test.ts`, `tests/celAnimation.test.ts`
+`tests/localVideoCompositorRecorder.integration.test.mjs`, `tests/videoRecorderProfiles.test.ts`, `tests/celAnimation.test.ts`, `tests/celCut.test.ts`
 
 ### 94 · H.264/AAC-kompatibler MP4-Export.
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 191](../../ZERO_MASTER_PLAN.md#L191)
 
-Alle drei Testfilme enthalten H.264-Bild und AAC-Ton mit 48 kHz. Die 720p-Kopie prüft die ursprünglichen Tonpakete einzeln. Drei kleine Dialogfilme verwenden H.264 mit AAC. Zeichnungen werden getrennt als stumme H.264-Szene ausgegeben.
+Drei kleine Dialogfilme enthalten H.264 und AAC. Ein Test mit eigenen Zeichnungen verband acht stumme Clips mit einer M4A-Aufnahme ab Sekunde 50. Beide Browser erzeugten eine MP4 mit 1.920 Bildern und 48-kHz-Stereoton.
 
 **Geltungsbereich**
 
@@ -1736,17 +1736,17 @@ Erfordert verfügbare Encoder und erfolgreiche technische Abnahme. Ein WebM zäh
 
 **Code**
 
-`lib/browserAacExport.ts` Z. 10–45, `lib/mp4Tracks.ts` Z. 295–346, `src/zero/studio/compactMp4.ts` Z. 55–83, `src/zero/studio/compactMp4.ts` Z. 112–173, `src/zero/studio/compactMp4.ts` Z. 58–172, `src/zero/studio/captionChanges.ts` Z. 6–67, `src/zero/studio/celMovie.ts` Z. 34–71
+`lib/browserAacExport.ts` Z. 10–45, `lib/mp4Tracks.ts` Z. 295–346, `src/zero/studio/compactMp4.ts` Z. 55–83, `src/zero/studio/compactMp4.ts` Z. 112–173, `src/zero/studio/compactMp4.ts` Z. 58–172, `src/zero/studio/captionChanges.ts` Z. 6–67, `src/zero/studio/celMovie.ts` Z. 34–71, `src/zero/studio/celCut.ts` Z. 109–211, `src/zero/studio/celCutAudio.ts` Z. 75–117
 
 **Tests**
 
-`tests/mp4RealMedia.test.ts`, `tests/mp4Tracks.test.ts`, `tests/localVideoCompositorRecorder.integration.test.mjs`, `tests/compactMp4.test.ts`, `tests/captionChanges.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/celAnimation.test.ts`
+`tests/mp4RealMedia.test.ts`, `tests/mp4Tracks.test.ts`, `tests/localVideoCompositorRecorder.integration.test.mjs`, `tests/compactMp4.test.ts`, `tests/captionChanges.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/celAnimation.test.ts`, `tests/celCut.test.ts`
 
 ### 95 · Speicheroptimierung für das iPhone.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 192](../../ZERO_MASTER_PLAN.md#L192)
 
-Der Browser schreibt in begrenzten Blöcken. Die optionale Kopie verwendet das fertige Original und bricht vor der Grenze von 20.000.000 Byte ab. Die beiden Küstenfolgen und der kurze dritte Film liegen jeweils unter 20 MB. Größere Zeichenprojekte werden für die Sicherung in Teile unter 20 MB getrennt.
+Der Browser schreibt in begrenzten Blöcken. Die optionale Kopie verwendet das fertige Original und bricht vor der Grenze von 20.000.000 Byte ab. Größere Zeichen- und Schnittprojekte werden für die Sicherung in Teile unter 20 MB getrennt. Auch die einzelne Schnitt-MP4 bleibt unter 20 MB.
 
 **Offen**
 
@@ -1754,17 +1754,17 @@ Spitzenverbrauch und Absturzfreiheit unter realem iOS-Speicherdruck bleiben zu m
 
 **Code**
 
-`lib/videoChunkSink.ts` Z. 110–166, `lib/videoFramePlan.ts` Z. 101–120, `src/zero/studio/compactMp4.ts` Z. 12–55, `src/zero/studio/compactMp4.ts` Z. 101–173, `src/zero/studio/compactMp4.ts` Z. 77–172, `src/zero/memory/previewExport.ts` Z. 8–56, `src/zero/studio/celProject.ts` Z. 11–70
+`lib/videoChunkSink.ts` Z. 110–166, `lib/videoFramePlan.ts` Z. 101–120, `src/zero/studio/compactMp4.ts` Z. 12–55, `src/zero/studio/compactMp4.ts` Z. 101–173, `src/zero/studio/compactMp4.ts` Z. 77–172, `src/zero/memory/previewExport.ts` Z. 8–56, `src/zero/studio/celProject.ts` Z. 11–70, `src/zero/studio/celCutProject.ts` Z. 32–84
 
 **Tests**
 
-`tests/compactMp4.test.ts`, `tests/videoChunkSink.test.ts`, `tests/videoFramePlan.test.ts`, `tests/compactMp4Panel.integration.test.mjs`, `tests/previewExport.test.ts`, `tests/celAnimation.test.ts`
+`tests/compactMp4.test.ts`, `tests/videoChunkSink.test.ts`, `tests/videoFramePlan.test.ts`, `tests/compactMp4Panel.integration.test.mjs`, `tests/previewExport.test.ts`, `tests/celAnimation.test.ts`, `tests/celCut.test.ts`
 
 ### 96 · Zuverlässiges Speichern und Teilen.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 193](../../ZERO_MASTER_PLAN.md#L193)
 
-Die kompakte Kopie wird separat geprüft und erst nach einem zweiten Tipp übergeben. Abbruch und Hintergrundwechsel lassen das Original verfügbar. WebKit und Chromium konnten die MP4 der eigenen Zeichnungen laden und die Zeichnungen aus einer Projektdatei wiederherstellen.
+Die kompakte Kopie wird separat geprüft und erst nach einem zweiten Tipp übergeben. Abbruch und Hintergrundwechsel lassen das Original verfügbar. WebKit und Chromium konnten beide Arten von Projektdateien öffnen. Die Einzelclips und der Schnitt ließen sich jeweils als MP4 herunterladen.
 
 **Offen**
 
@@ -1772,17 +1772,17 @@ Offen bleiben das echte iPhone, die letzte Übergabe an Dateien oder Fotos und d
 
 **Code**
 
-`src/zero/workspace/CompactMp4Panel.tsx` Z. 38–123, `components/FilmDirectorView.tsx` Z. 3292–3337, `lib/videoExport.ts` Z. 60–131, `lib/videoShareLifecycle.ts` Z. 30–87, `src/zero/workspace/CompactMp4Panel.tsx` Z. 22–124, `src/zero/workspace/CaptionReview.tsx` Z. 68–113, `src/zero/workspace/CelAnimationPanel.tsx` Z. 22–54, `src/zero/studio/celProject.ts` Z. 24–113
+`src/zero/workspace/CompactMp4Panel.tsx` Z. 38–123, `components/FilmDirectorView.tsx` Z. 3292–3337, `lib/videoExport.ts` Z. 60–131, `lib/videoShareLifecycle.ts` Z. 30–87, `src/zero/workspace/CompactMp4Panel.tsx` Z. 22–124, `src/zero/workspace/CaptionReview.tsx` Z. 68–113, `src/zero/workspace/CelAnimationPanel.tsx` Z. 22–54, `src/zero/studio/celProject.ts` Z. 24–113, `src/zero/workspace/CelCutPanel.tsx` Z. 119–146
 
 **Tests**
 
-`tests/videoExport.test.ts`, `tests/videoShareLifecycle.test.ts`, `tests/videoDownloadLease.test.ts`, `tests/compactMp4Panel.integration.test.mjs`, `tests/captionReview.integration.test.mjs`, `tests/celAnimation.test.ts`
+`tests/videoExport.test.ts`, `tests/videoShareLifecycle.test.ts`, `tests/videoDownloadLease.test.ts`, `tests/compactMp4Panel.integration.test.mjs`, `tests/captionReview.integration.test.mjs`, `tests/celAnimation.test.ts`, `tests/celCut.test.ts`
 
 ### 97 · Technische Prüfung der fertigen Ausgabedatei.
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 194](../../ZERO_MASTER_PLAN.md#L194)
 
-Das Studio prüft Spuren, Zeitachsen und drei decodierte Bilder. Bei kleinen Kopien prüft es zusätzlich Dateigröße, Bildzahl, Abmessungen und Tonpakete. Das Studio prüft Sprechfenster, Mundstellungen und Untertitelwechsel bei geeigneten Filmen. Die Zeichenfolge wird vollständig dekodiert.
+Beim Schnitt prüft ZERO alle Bildpakete gegen die Originale, dekodiert den Film und vergleicht die optionale Aufnahme mit der AAC-Spur. Bei geeigneten Dialogfilmen kommen Stichproben zu Ton, Lippen und Untertiteln hinzu.
 
 **Geltungsbereich**
 
@@ -1790,17 +1790,17 @@ Das ist eine technische Freigabe. Künstlerische Qualität wird unabhängig bewe
 
 **Code**
 
-`lib/localVideoCompositor.ts` Z. 1603–1635, `lib/mp4Timeline.ts` Z. 527–548, `lib/browserVideoDecode.ts` Z. 238–295, `src/zero/studio/compactMp4.ts` Z. 127–173, `src/zero/studio/compareCaptions.ts` Z. 40–135, `src/zero/studio/inspectDialogueMovie.ts` Z. 65–169, `src/zero/studio/dialogueFrames.ts` Z. 9–79, `src/zero/studio/dialogueContrast.ts` Z. 10–105, `src/zero/workspace/dialogueFindings.ts` Z. 3–45, `src/zero/studio/celMovie.ts` Z. 35–69
+`lib/localVideoCompositor.ts` Z. 1603–1635, `lib/mp4Timeline.ts` Z. 527–548, `lib/browserVideoDecode.ts` Z. 238–295, `src/zero/studio/compactMp4.ts` Z. 127–173, `src/zero/studio/compareCaptions.ts` Z. 40–135, `src/zero/studio/inspectDialogueMovie.ts` Z. 65–169, `src/zero/studio/dialogueContrast.ts` Z. 10–105, `src/zero/studio/celCutAudio.ts` Z. 143–186, `src/zero/studio/celMovie.ts` Z. 35–69, `src/zero/studio/celCut.ts` Z. 148–210
 
 **Tests**
 
-`tests/mp4Tracks.test.ts`, `tests/mp4RealMedia.test.ts`, `tests/browserVideoDecode.test.ts`, `tests/compactMp4.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/dialogueInspection.test.ts`, `tests/dialogueFrames.test.ts`, `tests/dialogueContrast.test.ts`, `tests/dialogueFindings.test.ts`, `tests/celAnimation.test.ts`
+`tests/mp4Tracks.test.ts`, `tests/mp4RealMedia.test.ts`, `tests/browserVideoDecode.test.ts`, `tests/compactMp4.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/dialogueInspection.test.ts`, `tests/dialogueContrast.test.ts`, `tests/celAnimation.test.ts`, `tests/celCut.test.ts`
 
 ### 98 · Erhaltung sämtlicher abgeschlossener Produktionsschritte.
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 195](../../ZERO_MASTER_PLAN.md#L195)
 
-Die Regie kann gesicherte Aufnahmen wiederverwenden. Kopieren lässt das fertige Original bestehen. Die Plandatei bewahrt zusätzlich die Texte. Die zwei gesicherten Filmpakete wurden aus Neon zurückgelesen. Eigene Zeichnungen bleiben bis zum ausdrücklichen Sichern lokal.
+Die Regie kann gesicherte Aufnahmen wiederverwenden. Kopieren lässt das fertige Original bestehen. Die Plandatei bewahrt zusätzlich die Texte. Die Filmpakete wurden aus Neon zurückgelesen. Eigene Zeichnungen und Schnitte bleiben lokal. Ihre Projektdateien müssen vor dem Neuladen ausdrücklich gespeichert werden.
 
 **Offen**
 
@@ -1808,8 +1808,8 @@ Für jeden abgeschlossenen Teilschritt nach Geräteverlust oder gelöschtem Brow
 
 **Code**
 
-`lib/filmProductionPipeline.ts` Z. 313–345, `lib/videoExportCheckpoint.ts` Z. 323–355, `lib/filmProgressCheckpoint.ts` Z. 37–53, `src/zero/memory/previewExport.ts` Z. 8–56, `lib/videoExportCheckpoint.ts` Z. 323–401, `src/zero/memory/seriesRoles.ts` Z. 69–106, `src/zero/studio/celProject.ts` Z. 24–113
+`lib/filmProductionPipeline.ts` Z. 313–345, `lib/videoExportCheckpoint.ts` Z. 323–355, `lib/filmProgressCheckpoint.ts` Z. 37–53, `src/zero/memory/previewExport.ts` Z. 8–56, `lib/videoExportCheckpoint.ts` Z. 323–401, `src/zero/memory/seriesRoles.ts` Z. 69–106, `src/zero/studio/celProject.ts` Z. 24–113, `src/zero/studio/celCutProject.ts` Z. 102–137
 
 **Tests**
 
-`tests/productionResumeContracts.test.ts`, `tests/episodeCheckpointAssembly.test.mjs`, `tests/videoExportCheckpoint.test.ts`, `tests/previewExport.test.ts`, `tests/seriesRoles.test.ts`, `tests/celAnimation.test.ts`
+`tests/productionResumeContracts.test.ts`, `tests/episodeCheckpointAssembly.test.mjs`, `tests/videoExportCheckpoint.test.ts`, `tests/previewExport.test.ts`, `tests/seriesRoles.test.ts`, `tests/celAnimation.test.ts`, `tests/celCut.test.ts`
