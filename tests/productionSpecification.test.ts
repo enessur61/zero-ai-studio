@@ -40,6 +40,24 @@ test('compound timing cues and quoted alternate durations do not affect runtime'
   assert.equal(resolve('1 Minute 20 Sekunden pro Szene.', 95).durationSec, 95);
   assert.equal(resolve('1 Minute und 20 Sekunden Film. 80 Sekunden Gesamtdauer.').durationSec, 80);
 });
+test('sound, narration and named dialogue keep their own clocks and formats', () => {
+  const prompt = [
+    'Serie: Das Licht im Hafen', 'Staffel 2, Folge 1', 'Regen am Hafen.',
+    'Ton: Regen bis 5 Sekunden.', 'Geräusch: ab 1,5 s Wind bis 9 s',
+    'Erzähler: 10 Minuten vergehen.', 'Dialog [Mara]: 3 Sekunden! Laufzeit 01:30 und 4K auf Englisch.',
+    'Dialog: Die Uhr zeigt 9:16. Wir haben 1m20s.',
+  ].join('\n');
+  const spec = resolve(prompt, 80);
+  assert.equal(spec.durationSec, 80);
+  assert.equal(spec.language, 'de');
+  assert.equal(spec.requestedResolution, null);
+  assert.equal(resolve(prompt+'; 90 Sekunden Film in 16:9').durationSec, 90);
+  assert.equal(resolve(prompt+'; 90 Sekunden Film in 16:9').aspectRatio, '16:9');
+  assert.equal(resolve('Dauer: 00:45\n  Ton: Regen bis 1m05s; Geräusch: until 3 seconds rain').durationSec,45);
+  assert.throws(()=>resolve(prompt+'\n5 Sekunden Film'), /Filmlänge/);
+  assert.throws(()=>resolve(prompt+'\n80 Sekunden Film oder 90 Sekunden Film'), /Filmlängen/);
+  assert.throws(()=>assertSupportedProductionSpecification(resolve(prompt+'; Auflösung: 4K')),/4K/);
+});
 test('invalid or ambiguous duration, ratio and resolution are rejected', () => {
   for (const prompt of ['19 Sekunden', '1201 Sekunden', '80 Sekunden oder 90 Sekunden', '9:16 und 16:9', '1:1', '1080p oder 4K']) assert.throws(() => resolve(prompt));
   assert.throws(() => resolve('', Infinity));

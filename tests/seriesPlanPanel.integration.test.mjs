@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { harborSeries } from '../src/zero/studio/harborSeries.ts';
+import { resolveProductionSpecification } from '../lib/productionSpecification.ts';
+import { resolveSceneSounds } from '../lib/sceneSound.ts';
+import { buildOfflineFilmDraft } from '../server/offlineFilmDraft.ts';
 
 test('private example takes only the two local, unlinked drafts and a new original third script',()=>{
   const entry={idea:'Erste Folge',genre:'Mystery',seriesId:'',durationSec:80,characterId:'',narration:'local-cast'};
@@ -9,6 +12,13 @@ test('private example takes only the two local, unlinked drafts and a new origin
   const arc=harborSeries(reply);
   assert.deepEqual(arc.beats.map(b=>[b.season,b.episode]),[[1,1],[1,2],[2,1]]);
   assert.match(arc.beats[2].text,/Hafenbuch/);
+  const idea='Serie: Das Licht im Hafen\nStaffel 2, Folge 1\n'+arc.beats[2].text;
+  assert.equal(resolveProductionSpecification(idea,80).durationSec,80);
+  const film=buildOfflineFilmDraft({idea,genre:'Mystery',targetDurationSec:80,roleDialogue:true,localDialogueStage:true,
+    roleCast:[{id:'mara',name:'Mara'},{id:'leif',name:'Leif'}]});
+  assert.deepEqual(film.scenes.map(s=>s.durationSec),[20,20,20,20]);
+  assert.deepEqual(resolveSceneSounds(film.scenes[0].soundCue),[{kind:'rain',untilSec:5}]);
+  assert.equal(film.scenes.flatMap(s=>s.speechTurns).length,12);
   assert.doesNotMatch(arc.beats[0].text,/Hafenbuch/);
   for(const broken of [{location:'studio'},{neonExample:{...entry,seriesId:'x'}},{continuation:{draft:entry,videoBytes:1}},
     {neonExample:{...entry,generateImages:true}},{continuation:undefined}])assert.throws(()=>harborSeries({...reply,...broken}));

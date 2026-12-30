@@ -45,7 +45,13 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
     language: 'de', quality: 'high-end', qualityExplicit: dataFilm.resolution !== null,
     requestedResolution: dataFilm.resolution, styles: [], excludedStyles: [], styleSource: 'unspecified',
   };
-  const unquoted = prompt.replace(/„[^“]*“|“[^”]*”|"[^"\n]*"|»[^«]*«|«[^»]*»/gu, quote => ' '.repeat(quote.length));
+  // Match the offline director's clause boundaries. Spoken text and sound
+  // timings belong to the scene. Keep separators and indices intact so an
+  // actual export directive in the next clause remains authoritative.
+  const unquoted = prompt
+    .replace(/„[^“]*“|“[^”]*”|"[^"\n]*"|»[^«]*«|«[^»]*»/gu, quote => ' '.repeat(quote.length))
+    .replace(/(^|[;\n])[ \t]*(?:Erzähler|Dialog(?:[ \t]+\[[^\[\];\r\n]{1,100}\])?|Geräusch|Ton):[^;\r\n]*/giu,
+      (clause, separator:string) => separator + ' '.repeat(clause.length - separator.length));
   const numberedTotal = authoredSceneTotal(unquoted);
   const withoutScenePlans = maskNumberedSceneHeaders(unquoted).replace(uniformScenePlanPattern, plan => ' '.repeat(plan.length));
   const separatedDurations = withoutScenePlans.replace(compactDurationPattern, compact => ' '.repeat(compact.length));
