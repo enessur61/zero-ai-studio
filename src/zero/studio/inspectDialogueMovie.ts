@@ -8,6 +8,7 @@ import { CHECK_RATE,inspectDialogueClock,sampleLipTargets,unavailable,type LipTa
 import { readLipPixels,LIP_WIDTH as width,LIP_HEIGHT as height,type LipMeasurement } from './dialoguePixels.ts';
 import {checkStageAssignment,sampleCastFrames,type CastTarget} from './dialogueContinuity.ts';
 import {showingHarborResponse} from './signalRoom.ts';
+import {frameReader} from './dialogueFrames.ts';
 
 type Source = Pick<VideoRenderResult,'blob'|'sizeBytes'|'durationSec'|'mimeType'|'hasAudioTrack'|
   'audioTrackMetadataVerified'|'fullSceneClipsUsed'|'videoDecodeVerified'>;
@@ -138,7 +139,8 @@ export async function inspectDialogueMovie(source:Source,project:StudioProject,s
     }
     signal.throwIfAborted();
     if(measurements.length!==selected.length || appearances.length!==portraits.length || !lines.length)throw Error(unavailable);
-    return {lines,measurements,targets:targets.length,appearances,castTargets:castTargets.length};
+    const readFrames=frameReader(source.blob,timeline.video.sampleCount,measurements.filter(m=>!m.matched).map(m=>m.frame));
+    return {lines,measurements,targets:targets.length,appearances,castTargets:castTargets.length,readFrames};
   } finally { signal.removeEventListener('abort',stop);input.dispose(); }
 }
 export type DialogueResult=Awaited<ReturnType<typeof inspectDialogueMovie>>;

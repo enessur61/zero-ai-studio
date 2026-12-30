@@ -6,6 +6,7 @@ import type { CharacterProfile, StudioProject } from '../../types/zero.ts';
 import type { VideoRenderResult } from '../../../lib/localVideoCompositor.ts';
 import type { VideoShareOperationGate } from '../../../lib/videoShareLifecycle.ts';
 import {VIDEO_EXPORT_FPS as fps} from '../../../lib/videoFramePlan.ts';
+import {mountDialogueFrames} from './dialogueFrameViewer.ts';
 
 type Props={
   video:VideoRenderResult;
@@ -62,6 +63,12 @@ function Evidence({data,project,characters,disabled,onReview}:{data:DialogueResu
   const extra=pictures.filter(r=>r.measurement?.basis==='luma').length;
   const [chosen,setChosen]=useState(0);
   const active=review[chosen];
+  const turn=active && project.scenes[active.scene-1]?.speechTurns?.[active.line-1];
+  const speaker=turn && characters.find(c=>c.id===turn.speakerId)?.name;
+  const viewer=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(active && viewer.current && !disabled)return mountDialogueFrames(viewer.current,active.frame,data.readFrames);
+  },[active,data,disabled]);
   return <div className="space-y-2 text-sm leading-relaxed">
     <p className={failed.length?'text-amber-100':'text-emerald-200'}>
       {data.lines.length-failed.length} von {data.lines.length} Sprechzeilen im Filmton bestätigt.
@@ -94,8 +101,10 @@ function Evidence({data,project,characters,disabled,onReview}:{data:DialogueResu
             </option>)}
           </select>
         </label>
+        {turn && <p className="break-words text-sm text-slate-100">{speaker && <strong>{speaker} · </strong>}„{turn.text}“</p>}
         {active.review && <img src={active.review} width="360" height="244" className="w-full rounded-lg" alt={'Ausschnitt aus Filmbild '+(active.frame+1)}/>}
         <p className="text-xs text-slate-200">Szene {active.scene}, Zeile {active.line} · Bild {active.frame+1} · {active.vowel?'Offener Mund erwartet':'Lippenschluss erwartet'}</p>
+        <div ref={viewer} />
         {onReview && <button type="button" className={button} disabled={disabled}
           onClick={()=>onReview(Math.max(0,active.frame/fps-.75))}>Stelle im Film abspielen</button>}
       </div>}

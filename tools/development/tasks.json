@@ -347,7 +347,9 @@
         "src/zero/studio/captionChanges.ts",
         "tests/captionChanges.test.ts",
         "src/zero/studio/compareCaptions.ts",
-        "tests/compareCaptions.test.ts"
+        "tests/compareCaptions.test.ts",
+        "src/zero/studio/dialogueFrames.ts",
+        "tests/dialogueFrames.test.ts"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -436,7 +438,8 @@
         "tests/dialogueInspection.test.ts",
         "tests/dialogueContinuity.test.ts",
         "tests/captionChanges.test.ts",
-        "tests/compareCaptions.test.ts"
+        "tests/compareCaptions.test.ts",
+        "tests/dialogueFrames.test.ts"
       ]
     },
     {
@@ -687,7 +690,9 @@
         "src/zero/workspace/DialogueCheckPanel.tsx",
         "src/zero/workspace/SeriesCastPanel.tsx",
         "src/zero/workspace/CaptionReview.tsx",
-        "tests/captionReview.integration.test.mjs"
+        "tests/captionReview.integration.test.mjs",
+        "src/zero/workspace/dialogueFrameViewer.ts",
+        "tests/dialogueFrameViewer.integration.test.mjs"
       ],
       "tests": [
         "tests/timelineSaveQueue.test.ts",
@@ -745,7 +750,8 @@
         "tests/wanJobList.test.ts",
         "tests/videoStudioProjectLifecycle.test.ts",
         "tests/dialogueDraft.test.ts",
-        "tests/captionReview.integration.test.mjs"
+        "tests/captionReview.integration.test.mjs",
+        "tests/dialogueFrameViewer.integration.test.mjs"
       ]
     },
     {
