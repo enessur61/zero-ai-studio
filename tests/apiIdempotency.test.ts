@@ -49,14 +49,17 @@ await test('a late successful acknowledgement cannot clear a newer retry key', a
       waiters.get(requests.length)?.();
     });
     const request = () => apiRequest(url, {method: 'POST', body: payload});
-    const a = request(), late = request();
+    // Both calls await an asynchronous payload hash. Either one can reach
+    // the fetch fixture first. Acknowledge in actual arrival order while
+    // keeping the other call pending through the new reservation.
+    const initial = [request(), request()];
     await waitFor(2);
     assert.ok(requests[0].key);
     assert.equal(requests[1].key, requests[0].key);
-    requests[0].resolve(Response.json({ok: true})); await a;
+    requests[0].resolve(Response.json({ok: true})); await Promise.race(initial);
     const current = request(); await waitFor(3);
     assert.notEqual(requests[2].key, requests[0].key);
-    requests[1].resolve(Response.json({ok: true})); await late;
+    requests[1].resolve(Response.json({ok: true})); await Promise.all(initial);
     const retry = request(); await waitFor(4);
     requests[2].resolve(Response.json({ok: true})); requests[3].resolve(Response.json({ok: true}));
     await Promise.all([current, retry]);
