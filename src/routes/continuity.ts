@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { asyncRoute } from '../../server/asyncRoute.ts';
 import { emptyContinuityState } from '../types/continuity.ts';
 import { reviewSeriesPlan } from '../zero/memory/seriesPlan.ts';
+import { SERIES_TITLE_LIMIT } from '../zero/memory/seriesEpisode.ts';
 import type { ContinuityEvent, ContinuityState, DramaturgyDecision } from '../types/continuity.ts';
 import { assertNoFutureKnowledge, createSceneVersion, eventKnowledgeConflicts, validateContinuityState, findSeriesSourceEvent } from '../../server/continuity.ts';
 import { detectSemanticContinuityConflicts } from '../../server/filmDirection.ts';
@@ -43,7 +44,7 @@ export function createContinuityRouter(store:Store) {
  router.post('/series',asyncRoute(async(req,res)=>{
    const principal=getZeroPrincipal(res.locals);
    if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});
-   const title=text(req.body?.title,240);
+   const title=text(req.body?.title,SERIES_TITLE_LIMIT);
    if (!title) return bad(res,'Titel fehlt.');
    const db=await store.loadDb();
    const c=ensure(db);
@@ -113,7 +114,7 @@ export function createContinuityRouter(store:Store) {
      if(!projectIds)return bad(res,"Projekt nicht gefunden.");
      item.projectIds=projectIds;
    }
-   if(req.body?.title!==undefined)item.title=required(req.body.title,'Titel',240);
+   if(req.body?.title!==undefined)item.title=required(req.body.title,'Titel',SERIES_TITLE_LIMIT);
    for(const k of ['logline','genre','bible'] as const)if(req.body?.[k]!==undefined)item[k]=text(req.body[k],k==='bible'?20000:3000);
    item.updatedAt=new Date().toISOString();
    await store.saveDb(db);

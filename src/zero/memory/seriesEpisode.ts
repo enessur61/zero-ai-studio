@@ -3,6 +3,8 @@ export interface SeriesEpisodeNumber {
   episode: number;
 }
 
+export const SERIES_TITLE_LIMIT = 240;
+
 const seasonLine = /^(?:staffel|season)\s+(\d+)(?:\s*[,;·:–—-])?$/iu;
 const seasonHeading = /^(?:staffel|season)\s+\d+(?=$|[\s:,.·–—-])/iu;
 const episodeLine = /^(?:folge|episode)\s+(\d+)(?=$|[\s:,.·–—-])/iu;
@@ -22,7 +24,8 @@ export function readSeriesTitle(idea: string): string | undefined {
   const heading = lines.length > 1 && isEpisodeHeader(lines[1]) &&
     !isEpisodeHeader(lines[0]) && !/^(?:erstelle|produziere|generiere|mach)\b/iu.test(lines[0]) ? lines[0] : undefined;
   const title = named || heading;
-  return title && title.length <= 160 ? title : undefined;
+  // Only an explicit label can opt a longer line into series metadata.
+  return title && title.length <= (named ? SERIES_TITLE_LIMIT : 160) ? title : undefined;
 }
 
 /** Remove standalone series metadata from a production prompt's narrative input. */

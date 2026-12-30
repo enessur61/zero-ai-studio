@@ -28,6 +28,7 @@ import { safeDraftForm, type DirectorDraftInput } from '../src/zero/memory/direc
 import { DirectorDraftPanel } from '../src/zero/workspace/DirectorDraftPanel.tsx';
 import { CompactMp4Panel } from '../src/zero/workspace/CompactMp4Panel.tsx';
 import { SeriesPlanPanel } from '../src/zero/workspace/SeriesPlanPanel.tsx';
+import { SERIES_TITLE_LIMIT } from '../src/zero/memory/seriesEpisode.ts';
 import { localPreviewVersion, rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
 import { useEffect, useId, useImperativeHandle, useMemo, useReducer, useRef, useState, type Ref } from 'react';
 import {
@@ -2722,7 +2723,7 @@ export function FilmDirectorView({
               {continuitySeries.map((series) => <option key={series.id} value={series.id}>{series.title}</option>)}
             </select>
             <div className="space-y-2 rounded-xl bg-white/[0.03] p-2">
-              <input aria-label="Neue Serie anlegen" value={newSeriesTitle} maxLength={240} disabled={creatingSeries} onChange={(event) => setNewSeriesTitle(event.target.value)} placeholder="Neue Serie anlegen" className="w-full min-w-0 min-h-[44px] bg-[#11151E] border border-white/[0.1] rounded-lg px-3 text-xs text-white" />
+              <input aria-label="Neue Serie anlegen" value={newSeriesTitle} maxLength={SERIES_TITLE_LIMIT} disabled={creatingSeries} onChange={(event) => setNewSeriesTitle(event.target.value)} placeholder="Neue Serie anlegen" className="w-full min-w-0 min-h-[44px] bg-[#11151E] border border-white/[0.1] rounded-lg px-3 text-xs text-white" />
               {(availablePilots.length > 0 || pilotFilm) && <label className="block text-xs text-slate-300">Pilotfilm für die neue Serie
                 <select aria-label="Pilotfilm für die neue Serie" disabled={creatingSeries} className="mt-1 w-full min-w-0 min-h-[44px] rounded-lg border border-white/10 bg-[#11151E] px-2 text-xs text-white"
                   value={pilotStale ? '' : pilotFilm?.id ?? ''} onChange={event => {

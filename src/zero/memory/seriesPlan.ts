@@ -1,5 +1,5 @@
 import { compareSeriesEpisodes, inspectSeriesEpisodeNumber, isEpisodeHeader, readSeriesEpisodeNumber, readSeriesTitle,
-  type SeriesEpisodeNumber } from './seriesEpisode.ts';
+  SERIES_TITLE_LIMIT, type SeriesEpisodeNumber } from './seriesEpisode.ts';
 
 export const ARC_PHASES = ['Auslöser','Wendepunkt','Auflösung'] as const;
 export type StoryBeat = SeriesEpisodeNumber & { text:string };
@@ -28,6 +28,9 @@ const number = (v:unknown):v is number => typeof v==='number' && Number.isSafeIn
 const text = (v:unknown,max:number):v is string => typeof v==='string' && v.trim().length>0 &&
   v.length<=max && !/[\u0000\uD800-\uDFFF]/u.test(v);
 const key = (n:SeriesEpisodeNumber)=>n.season+'-'+n.episode;
+const transferableTitle = (value:unknown):value is string =>
+  text(value,SERIES_TITLE_LIMIT) && !/[\r\n\u2028\u2029]/u.test(value);
+const titleIssue='Für den Folgenplan bitte einen einzeiligen Serientitel mit höchstens '+SERIES_TITLE_LIMIT+' Zeichen verwenden.';
 const containsHeader = (beat:StoryBeat) => beat.text.split(/\r?\n/u).some(line=>
   isEpisodeHeader(line.trim()) || /^(?:serie|series)\s*:/iu.test(line.trim().normalize('NFKC')));
 
@@ -66,7 +69,7 @@ export type PortableSeriesPlan={title:string;arcs:StoryArc[]};
 // a database revision, owner, project, checkpoint, consent or status across.
 export function seriesPlanFile(series:Pick<Series,'title'|'plan'>):Blob {
   const {title,plan}=series;
-  if(!text(title,160) || /[\r\n]/u.test(title) || !isSeriesPlan(plan) || !plan.arcs.length || !plan.revision)
+  if(!transferableTitle(title) || !isSeriesPlan(plan) || !plan.arcs.length || !plan.revision)
     throw Error('Bitte speichere zuerst einen gültigen Folgenplan mit einzeiligem Serientitel.');
   // Rebuild in a stable order even if PostgreSQL has reordered JSONB keys.
   const arcs=plan.arcs.map(arc=>({title:arc.title,beats:arc.beats.map(({season,episode,text})=>({season,episode,text}))}));
@@ -86,7 +89,7 @@ export async function readSeriesPlanFile(file:Blob):Promise<PortableSeriesPlan>{
     data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
   } catch {throw Error('Die Folgenplandatei ist nicht lesbar.');}
   if(!exact(data,['format','version','title','arcs']) || data.format!==FILE_TYPE || data.version!==1 ||
-     !text(data.title,160) || /[\r\n]/u.test(data.title))throw Error('Keine gültige ZERO-Folgenplandatei.');
+     !transferableTitle(data.title))throw Error('Keine gültige ZERO-Folgenplandatei.');
   const check={revision:0,arcs:data.arcs};
   if(!isSeriesPlan(check) || !check.arcs.length)throw Error('Die Datei enthält keinen gültigen Handlungsbogen.');
   return {title:data.title,arcs:check.arcs};
@@ -137,8 +140,8 @@ export function seriesSchedule(series:Series,projects:readonly Film[]) {
 export function plannedEpisodeIdea(series:Series, projects:readonly Film[]):string {
   const {first}=seriesSchedule(series,projects);
   if (!first || first.status!=='planned') throw Error('Keine freie nächste Folge im Plan.');
+  if (!transferableTitle(series.title)) throw Error(titleIssue);
   const title=series.title.trim();
-  if (!text(title,160) || /[\r\n]/u.test(title)) throw Error('Für den Folgenplan bitte einen einzeiligen Serientitel mit höchstens 160 Zeichen verwenden.');
   return ['Serie: '+title,'Staffel '+first.season+', Folge '+first.episode,
     ...first.beats.map(beat=>beat.text.trim())].join('\n');
 }
@@ -158,6 +161,7 @@ export function currentPlanTarget(series:Series, projects:readonly Film[], idea:
 /** All entries are checked before a write, including unchanged historical
  * entries. Never accept a silent deletion or a changed, already linked beat. */
 export function reviewSeriesPlan(series:Series,projects:readonly Film[],incoming:unknown) {
+  if (!transferableTitle(series.title)) return {status:400 as const,error:titleIssue};
   if (!isSeriesPlan(incoming) || !incoming.arcs.length) return {status:400 as const,error:'Jeder Bogen braucht einen eigenen Titel und drei aufsteigende Folgen mit Inhalt.'};
   const old=series.plan??{revision:0,arcs:[]};
   if (!isSeriesPlan(old) || old.revision!==incoming.revision || old.revision>=Number.MAX_SAFE_INTEGER)

@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {resolveProductionSpecification} from '../lib/productionSpecification.ts';
 import assert from 'node:assert/strict';
 import { currentPlanTarget,isSeriesPlan,plannedEpisodeIdea,reviewSeriesPlan,seriesSchedule,type SeriesPlan } from '../src/zero/memory/seriesPlan.ts';
-import { inspectSeriesEpisodeNumber,readSeriesEpisodeNumber } from '../src/zero/memory/seriesEpisode.ts';
+import { inspectSeriesEpisodeNumber,readSeriesEpisodeNumber,readSeriesTitle,withoutSeriesEpisodeHeaders } from '../src/zero/memory/seriesEpisode.ts';
 import { buildContinuityDirectorContext,planDirectorSeriesEpisode } from '../server/filmDirection.ts';
 import { buildStorySupervisorAiPrompt } from '../server/storySupervisorAI.ts';
 import { buildOfflineFilmDraft } from '../server/offlineFilmDraft.ts';
@@ -19,6 +19,33 @@ const outline=():SeriesPlan=>({revision:1,arcs:[{title:'Geheimnis des Lotsen',be
 const series=(projectIds:string[]=[])=>({id:'s',ownerId:'me',title:'Küstenlicht',genre:'Mystery',logline:'',bible:'',
   projectIds,createdAt:'',updatedAt:'',plan:outline()});
 const project=(idea:string,id='p',status='Schnittbereit')=>({id,ownerId:'me',status,directorInput:{idea},scenes:[]});
+
+test('all explicit series titles supported by the studio survive planning, export and handoff',async()=>{
+  for(const length of [160,161,240]) {
+    const title='Der Ruf vom Meer '.repeat(16).slice(0,length-1)+'X';
+    const original={...series(),title};
+    assert.equal(reviewSeriesPlan(original,[],outline()).status,200);
+    const idea=plannedEpisodeIdea(original,[]);
+    assert.equal(readSeriesTitle(idea),title);
+    assert.ok(currentPlanTarget(original,[],idea,original.plan.revision));
+    assert.equal(withoutSeriesEpisodeHeaders(idea),original.plan.arcs[0].beats[0].text);
+    assert.equal((await readSeriesPlanFile(seriesPlanFile(original))).title,title);
+  }
+  // A long unmarked opening sentence is still story text.
+  assert.equal(readSeriesTitle('A'.repeat(161)+'\nStaffel 1, Folge 5'),undefined);
+  assert.equal(readSeriesTitle('Serie: '+'A'.repeat(241)+'\nS1E1'),undefined);
+});
+
+test('never save a plan whose title cannot be transferred to the director',async()=>{
+  for(const title of ['A'.repeat(241),'Eins\nZwei','Eins\rZwei','Eins\u2028Zwei']) {
+    const s={...series(),title};
+    assert.equal(reviewSeriesPlan(s,[],outline()).status,400);
+    assert.throws(()=>plannedEpisodeIdea(s,[]));
+    assert.throws(()=>seriesPlanFile(s));
+    const invalid=JSON.stringify({format:'zero-series-plan',version:1,title,arcs:s.plan.arcs});
+    await assert.rejects(readSeriesPlanFile(new Blob([invalid])));
+  }
+});
 
 test('a portable plan contains only the writing, never permissions, linked films or a database revision',async()=>{
   const original=series(['private-project']);
