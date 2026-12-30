@@ -1,7 +1,32 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { inspectClipSamples, inspectGeneratedClip, enhanceMotionPrompt } from '../lib/clipQuality.ts';
+import { inspectClipSamples, inspectGeneratedClip, enhanceMotionPrompt, clipVisualReviewWarning } from '../lib/clipQuality.ts';
 const frame = (value: number) => Uint8ClampedArray.from([value,value,value,255]);
+function drawing(dx=0,dy=0,scale=1,light=0,moving=0){
+  const rgba=new Uint8ClampedArray(48*48*4);
+  for(let y=0;y<48;y++)for(let x=0;x<48;x++){
+    const u=(x-23.5)*scale+23.5+dx,v=(y-23.5)*scale+23.5+dy;
+    const d=110+light+32*Math.sin(.53*u+.37*v)+20*Math.sin(.72*u-.47*v)+32*Math.cos(.58*v-.19*u);
+    rgba.set([d,d+13*Math.cos(.48*u),d-10,255],(y*48+x)*4);
+    if(moving&&Math.abs(x-moving)<3&&Math.abs(y-22)<3)rgba.set([234,48,31,255],(y*48+x)*4);
+  }
+  return rgba;
+}
+test('a moving camera over a drawing is a review cue and never an automatic rejection',()=>{
+  const a=drawing(),b=drawing(4,2,1,13),c=drawing(8,4,1,-9);
+  const pan=inspectClipSamples([a,b,c]);
+  assert.equal(pan.nearStatic,false);
+  assert.equal(pan.cameraOnly,'both');
+  assert.match(clipVisualReviewWarning(pan)!,/beiden.*Schwenk.*Figuren/);
+  assert.equal(inspectClipSamples([a,drawing(0,0,.92),drawing(0,0,.92*.92)]).cameraOnly,'both');
+  const actor=drawing(4,2,1,13,16);
+  assert.equal(inspectClipSamples([a,b,actor]).cameraOnly,'first');
+  assert.equal(inspectClipSamples([actor,b,c]).cameraOnly,'last');
+  const animated=inspectClipSamples([drawing(0,0,1,0,12),actor,drawing(8,4,1,0,20)]);
+  assert.equal(animated.cameraOnly,undefined);
+  assert.equal(clipVisualReviewWarning(animated),undefined);
+  assert.equal(inspectClipSamples([a,a,a]).cameraOnly,undefined);
+});
 const blob = new Blob(['fixture'], { type: 'video/mp4' });
 test('static and moving samples are distinguished, alpha is ignored', () => {
   assert.deepEqual(inspectClipSamples([frame(0),frame(0),frame(0)]), { meanFrameDifference: 0, nearStatic: true });

@@ -3,6 +3,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, Download, MoveUpRight } from 'lucide-
 import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
 import { directionDocument, filmStyleNames, planFilmDirection, type FilmDirectionPlan } from '../compiler/cinematicShots.ts';
 import type { DirectorDraftInput } from '../memory/directorDrafts.ts';
+import { LocalClipReview } from './LocalClipReview.tsx';
 
 export const craneDraft:DirectorDraftInput={
   genre:'Fantastisches Abenteuer',durationSec:80,characterId:'',seriesId:'',narration:'choose',
@@ -173,5 +174,6 @@ export function FilmDirectionPanel({plan,preview,local}:{plan:FilmDirectionPlan;
     </div>
     <button className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-white/20 text-xs font-semibold text-white" type="button" onClick={save}><Download size={15}/>Regieplan speichern</button>
     {notice&&<p role="status" className="text-xs text-slate-300">{notice}</p>}
+    <LocalClipReview key={index+'-'+spec.aspectRatio+'-'+current?.duration} seconds={current?.duration} wide={spec.aspectRatio==='16:9'}/>
   </section>;
 }

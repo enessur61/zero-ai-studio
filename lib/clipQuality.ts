@@ -1,4 +1,5 @@
 import { acquireProjectVideoDecodeSource, type ClipByteIdentity } from './projectVideoDecodeSource.ts';
+import { cameraAligned } from './clipCameraReview.ts';
 import { hasActorDialogue, legacyActorDialogueForArchive } from './cinematicMotion.ts';
 import { actorDirectionForLine, actorMotionDirection, isNarratorDirection } from './narratorDirection.ts';
 import { readCastTimeline, sameCastTimeline, type CastTimeline } from './castTimeline.mjs';
@@ -11,6 +12,7 @@ export interface ClipQualityReport {
   meanFrameDifference: number;
   nearStatic: boolean;
   weakMotion?: 'global' | 'first' | 'last';
+  cameraOnly?: 'both' | 'first' | 'last';
   /** Number of sampled frames with effectively no visible structure. */
   featurelessFrames?: number;
 }
@@ -33,7 +35,7 @@ export function isFeaturelessVisualSample(pixels: Uint8ClampedArray): boolean {
   return !visible || max.every((value, channel) => value - min[channel] <= 4);
 }
 
-type MotionReview = Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic' | 'weakMotion' | 'featurelessFrames'>;
+type MotionReview = Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic' | 'weakMotion' | 'featurelessFrames' | 'cameraOnly'>;
 function reviewClipSamples(frames: readonly Uint8ClampedArray[]): MotionReview {
   const motion = inspectClipSamples(frames);
   const featurelessFrames = frames.filter(isFeaturelessVisualSample).length;
@@ -46,12 +48,16 @@ export function clipVisualReviewWarning(motion?: MotionReview): string | undefin
   if (!motion) return 'Bewegungsstichprobe nicht verfügbar. Bewegung und Mimik sind nicht bestätigt.';
   if (motion.featurelessFrames) return `${motion.featurelessFrames}/3 Bildproben sind nahezu strukturlos. Bitte Bildinhalt, Bewegung und Mimik prüfen; absichtliche Blenden sind möglich.`;
   if (motion.nearStatic || motion.weakMotion) return 'Mindestens ein Bildpaar zeigt nach Farbausgleich kaum Veränderung. Bewegung und Mimik sind nicht bestätigt; eine absichtlich ruhige Einstellung ist möglich.';
+  if(motion.cameraOnly){
+    const when=motion.cameraOnly==='both'?'Bei beiden Bildpaaren':motion.cameraOnly==='first'?'Beim ersten Bildpaar':'Beim letzten Bildpaar';
+    return when+' erklärt ein Schwenk oder Zoom fast die gesamte Veränderung. Prüfe, ob sich die Figuren wie beabsichtigt bewegen. Eine ruhige Einstellung kann gewollt sein.';
+  }
 }
 
 
 /** RGB difference across three small decoded samples. A heuristic, not proof
  * of natural motion, facial identity, or lip sync. Intentional stillness is valid. */
-export function inspectClipSamples(frames: readonly Uint8ClampedArray[]): Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic' | 'weakMotion'> {
+export function inspectClipSamples(frames: readonly Uint8ClampedArray[]): Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic' | 'weakMotion' | 'cameraOnly'> {
   if (frames.length !== 3 || !frames[0].length || frames[0].length % 4 || frames.some(frame => frame.length !== frames[0].length)) throw new Error('Ungültige Frame-Stichprobe.');
   // Remove uniform RGB offsets separately for each interval so a colour
   // flash cannot hide an unchanged shot. Reuse the same decoded samples.
@@ -76,14 +82,17 @@ export function inspectClipSamples(frames: readonly Uint8ClampedArray[]): Pick<C
   const meanFrameDifference = sum / (2 * pixels * 3 * 255);
   const nearStatic = meanFrameDifference < 0.006;
   const weakMotion = weak[0] ? weak[1] ? 'global' : 'first' : weak[1] ? 'last' : undefined;
-  return { meanFrameDifference, nearStatic, ...(!nearStatic && weakMotion && { weakMotion }) };
+  if(nearStatic||weakMotion)return { meanFrameDifference, nearStatic, ...(!nearStatic && weakMotion && { weakMotion }) };
+  const first=cameraAligned(frames[0],frames[1]),last=cameraAligned(frames[1],frames[2]);
+  const cameraOnly=first?last?'both':'first':last?'last':undefined;
+  return {meanFrameDifference,nearStatic,...(cameraOnly&&{cameraOnly})};
 }
 
 /** Sample decoded frames within the used interval without retaining the video. */
 export async function inspectVideoFrames(
   url: string,
   signal?: AbortSignal,
-  createVideo = () => document.createElement('video'),
+  createVideo?: () => HTMLVideoElement,
   untilSec = Infinity,
   sample?: (video: HTMLVideoElement) => void,
   expected?: ClipByteIdentity,
@@ -94,7 +103,8 @@ export async function inspectVideoFrames(
   const deadline = AbortSignal.timeout(15000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let video: HTMLVideoElement;
-  try { video = createVideo(); } catch (error) { source.release(); throw error; }
+  try { video = createVideo?.()??document.createElement('video'); } catch (error) { source.release(); throw error; }
+  let attached=false;
   function wait(event: string, action: () => void): Promise<void> {
     return new Promise((resolve, reject) => {
       const finish = (error?: unknown) => {
@@ -116,6 +126,16 @@ export async function inspectVideoFrames(
   try {
     video.muted = true;
     video.playsInline = true;
+    if(!createVideo&&sample&&video.ownerDocument?.body&&!video.isConnected){
+      // Detached WebKit video elements can reach loadeddata and seeked
+      // while exposing a transparent backing surface to drawImage.
+      video.defaultMuted=true;
+      video.tabIndex=-1;
+      video.setAttribute('aria-hidden','true');
+      video.style.cssText='position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none;z-index:1';
+      video.ownerDocument.body.appendChild(video);
+      attached=true;
+    }
     video.preload = 'auto';
     await wait('loadeddata', () => { video.src = source.url; video.load(); });
     active.throwIfAborted();
@@ -125,6 +145,14 @@ export async function inspectVideoFrames(
     for (const target of [0, end / 2, end - Math.min(0.05, end / 4)]) {
       active.throwIfAborted();
       if (Math.abs(video.currentTime - target) > 0.001) await wait('seeked', () => { video.currentTime = target; });
+      if(attached&&typeof requestAnimationFrame==='function'){
+        await new Promise<void>((resolve,reject)=>{
+          const id=requestAnimationFrame(()=>{active.removeEventListener('abort',cancel);resolve();});
+          function cancel(){cancelAnimationFrame(id);reject(active.reason);}
+          if(active.aborted)cancel();
+          else active.addEventListener('abort',cancel,{once:true});
+        });
+      }
       active.throwIfAborted();
       if (video.error || !Number.isFinite(video.duration) || Math.abs(video.duration - duration) > 0.001) {
         throw new Error('KI-Clip: Videotimeline hat sich während der Frameprüfung verändert oder konnte nicht dekodiert werden.');
@@ -135,11 +163,12 @@ export async function inspectVideoFrames(
     return { duration, width, height };
   } finally {
     try { video.pause(); video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+    if(attached)try{video.remove();}catch{ /* detached */ }
     source.release();
   }
 }
 
-export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, createVideo?: () => HTMLVideoElement, createCanvas = () => document.createElement('canvas'), cutDurationSec = Infinity): Promise<ClipQualityReport> {
+export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, createVideo?: () => HTMLVideoElement, createCanvas = () => document.createElement('canvas'), cutDurationSec = Infinity, onPicture?: (video:HTMLVideoElement)=>void): Promise<ClipQualityReport> {
   signal?.throwIfAborted();
   const canvas = createCanvas();
   canvas.width = canvas.height = 48;
@@ -151,6 +180,7 @@ export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, cre
     const metrics = await inspectVideoFrames(url, signal, createVideo, cutDurationSec, video => {
       ctx.drawImage(video, 0, 0, 48, 48);
       frames.push(ctx.getImageData(0, 0, 48, 48).data);
+      onPicture?.(video);
     });
     return { ...metrics, ...reviewClipSamples(frames) };
   } finally {
