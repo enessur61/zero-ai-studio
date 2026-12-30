@@ -330,7 +330,9 @@
         "tests/speechSpectrum.test.ts",
         "docs/development/zero-speech-rig.md",
         "src/zero/studio/speechClock.ts",
-        "tests/speechClock.test.ts"
+        "tests/speechClock.test.ts",
+        "src/zero/studio/facialPerformance.ts",
+        "tests/facialPerformance.test.ts"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -412,7 +414,8 @@
         "tests/v21CreativeKeyframes.test.ts",
         "tests/productionMedia.test.ts",
         "tests/speechSpectrum.test.ts",
-        "tests/speechClock.test.ts"
+        "tests/speechClock.test.ts",
+        "tests/facialPerformance.test.ts"
       ]
     },
     {

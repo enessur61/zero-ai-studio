@@ -1,6 +1,7 @@
 import { exteriorForLocation, signalRoomForLocation } from './stageLocation.ts';
 import { paintSignalRoom } from '../src/zero/studio/signalRoom.ts';
 import { dialogueCamera } from '../src/zero/studio/dialogueCamera.ts';
+import { articulateHand, dialogueExpression, dialogueReach, sculptFace } from '../src/zero/studio/facialPerformance.ts';
 import { paintLandscape } from './stageLandscape.ts';
 import { compileEnsemble, ensembleAt, ensembleCamera, stageCharacterLook, ensembleListener, ensembleHandTarget, ensembleExpression, type EnsembleVoice } from './ensembleStage.mjs';
 import { actorBodyAt, solveMotionLimb, actorPhonemeAt, groundContactMode, solveGroundedLimb } from './actorMotionTrack.mjs';
@@ -16,7 +17,7 @@ import { narrativeDoorOpening, narrativeDoorStage, narrativePose, narrativeReact
 // This is an authored low-poly animation, not neural image/video generation.
 type Vec = [number, number, number];
 type RGB = [number, number, number];
-type Face = { points: Vec[]; color: RGB; normal: Vec; center: Vec };
+type Face = { points: Vec[]; color: RGB; normal: Vec; center: Vec; relief?:number };
 const add = (a: Vec, b: Vec): Vec => [a[0]+b[0], a[1]+b[1], a[2]+b[2]];
 const sub = (a: Vec, b: Vec): Vec => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
 const mul = (a: Vec, n: number): Vec => [a[0]*n,a[1]*n,a[2]*n];
@@ -35,11 +36,14 @@ export function usesNarrativeScene3d(context: string): boolean {
   return /(?:^|[.!?]\s+)Renderstil: Raum 3D\.(?:\s|$)/u.test(context);
 }
 
-function face(list: Face[], points: Vec[], color: RGB, inside?: Vec) {
+function face(list: Face[], points: Vec[], color: RGB, inside?: Vec, relief?:number) {
   const center=mean(points);
   let normal=unit(cross(sub(points[1],points[0]),sub(points[2],points[0])));
+  if (relief && points.length===4 && !dot(normal,normal)) {
+    normal=unit(cross(sub(points[2],points[0]),sub(points[3],points[0])));
+  }
   if(inside && dot(normal,sub(center,inside))<0) normal=mul(normal,-1);
-  list.push({points,color,normal,center});
+  list.push({points,color,normal,center,relief});
 }
 function box(list: Face[], center: Vec, size: Vec, color: RGB, yaw=0) {
   const c=Math.cos(yaw),s=Math.sin(yaw);
@@ -110,7 +114,7 @@ function paint(ctx:CanvasRenderingContext2D,camera:NarrativeCamera3d,faces:Face[
     const fog=clamp((depth-3)/20)*0.45;
     const channels=lighting?shadeStageFace(f.color,room?mul(f.normal,-1):f.normal,fog,lighting):f.color.map((v,i)=>Math.round(v*shade*(1-fog)+[35,47,63][i]*fog));
     const color='rgb('+channels.join(',')+')';
-    visible.push({points:clipped,depth,color});
+    visible.push({points:clipped,depth:depth-(f.relief??0),color});
   }
   visible.sort((a,b)=>b.depth-a.depth);
   for(const f of visible) {
@@ -289,8 +293,12 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   const stanceDrop=placement?.feet?.length?0.035:0;
   const hip:Vec=[x,0.94+bob-crouch-stanceDrop,z],shoulder:Vec=[x+reaction.lean*0.7+(body?.lean??0)*0.18,1.48+heightOffset+bob+reaction.alert*0.035-crouch-stanceDrop,z-reaction.alert*0.055];
   const faceTrack=actorFaceAt(actorContext,p,actorKey&&action==='speak'?(authoredFace?actorMouth:clamp(actorMouth*expression)):0),eyeOpen=faceTrack?.eyes??1,closed=pose.blink||eyeOpen<0.12;
-  const listening=placement&&placements.some(a=>a.id===ensembleVoice?.speakerId)?ensembleListener(placement,ensembleVoice,p):0;
-  const head=add(shoulder,[reaction.gaze*0.55,0.23+listening,-0.015]),yaw=reaction.gaze*5+(action==='door'?-0.85*stage.contact:action==='phone'?-0.16*pose.reach:0)+(faceTrack?.head??0)*0.25+(placement?.yaw??0);
+  const speakingOnStage=placement && placements.some(a=>a.id===ensembleVoice?.speakerId);
+  const acting=actorKey && action==='speak' && !authoredFace
+    ? dialogueExpression(t,Math.sign(x),actorKey,speakingOnStage || !placement ? ensembleVoice : undefined) : undefined;
+  const listening=placement && speakingOnStage && !Number.isFinite(ensembleVoice?.turnProgress) && !authoredFace
+    ? ensembleListener(placement,ensembleVoice,p) : 0;
+  const head=add(shoulder,[reaction.gaze*0.55,0.23+listening,-0.015]),yaw=reaction.gaze*5+(action==='door'?-0.85*stage.contact:action==='phone'?-0.16*pose.reach:0)+(faceTrack?.head??0)*0.25+(placement?.yaw??0)+(acting?.yaw??0);
   for(const side of [-1,1]){
     const a=add(hip,[side*0.105,0,0]),legacyKnee:Vec=[x+side*0.13,0.50+bob,z+side*gait*0.11-0.025],baseAnkle:Vec=[x+side*0.13,0.12+Math.max(0,side*gait)*0.065,z+side*gait*0.19];
     const poleOffset=side<0?body?.leftKnee:body?.rightKnee;
@@ -332,11 +340,30 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     const poleOffset=index===0?body?.leftElbow:body?.rightElbow;
     const ordinary=body?add(target,mul(index===0?body.leftHand:body.rightHand,0.35)):target;
     const contact=ensembleHandTarget(ensemble,placement,index,p,a,ordinary,duration);
-    const arm=(body||contact)&&solveMotionLimb(a,contact??ordinary,poleOffset?add(legacy,mul(poleOffset,0.35)):legacy,0.30,0.28);
+    // compileEnsemble supplies a default choreography even when no stage
+    // direction was authored. Resolve intent against the original scene.
+    const beat=placement && ensemble?.mode==='dialog' && !ensemble.blocking && !authoredBody && !contact &&
+      !/(?:Körperspur(?: HD)?|Sprechgestik|Choreografie):/iu.test(context)
+      ? dialogueReach(a,index,placement.x,placement.id,ensembleVoice) : undefined;
+    const arm=(body||contact||beat)&&solveMotionLimb(a,contact??beat?.wrist??ordinary,
+      beat?.pole??(poleOffset?add(legacy,mul(poleOffset,0.35)):legacy),0.30,0.28);
     const c=arm?.end??target,b=arm?.joint??(jointRig?spatialJoint(a,c,legacy,0.30,0.28):legacy);
-    limb(actor,a,b,0.09,0.072,jacket);limb(actor,b,c,0.072,0.052,costume.sleeve);ellipsoid(actor,c,[0.064,0.07,0.052],skin,0,4,8);
+    limb(actor,a,b,0.09,0.072,jacket);limb(actor,b,c,0.072,0.052,costume.sleeve);
+    if (beat && arm && look) {
+      const {palm,digits}=articulateHand(c,b,index,beat.lift);
+      limb(actor,add(c,mul(sub(b,c),.075)),c,.055,.053,look.trim);
+      limb(actor,c,palm,.036,.044,skin);
+      for (const [i,[base,joint,tip]] of digits.entries()) {
+        limb(actor,base,joint,i===4?.018:.013,i===4?.014:.011,skin);
+        limb(actor,joint,tip,i===4?.014:.011,i===4?.010:.0085,skin);
+      }
+    } else ellipsoid(actor,c,[0.064,0.07,0.052],skin,0,4,8);
   }
-  const local=(v:Vec):Vec=>add(head,[Math.cos(yaw)*v[0]+Math.sin(yaw)*v[2],v[1],-Math.sin(yaw)*v[0]+Math.cos(yaw)*v[2]]);
+  const cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(acting?.pitch??0),sp=Math.sin(acting?.pitch??0);
+  const local=([a,b,c]:Vec):Vec=>{
+    const z=cp*c-sp*b;
+    return add(head,[cy*a+sy*z,cp*b+sp*c,-sy*a+cy*z]);
+  };
   if (wearHood || !look) {
     // Hood is an open mesh, not a second solid sphere intersecting the face.
     const hoodVertex=(ring:number,i:number):Vec=>{const angle=2.03*ring/8,theta=i*Math.PI/10;return local([0.197*Math.sin(angle)*Math.cos(theta),0.237*Math.sin(angle)*Math.sin(theta),0.181*Math.cos(angle)]);};
@@ -352,9 +379,16 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     ellipsoid(actor,local([0,.007,-.036]),[.149,.173,.158],hair,yaw,6,12);
     ellipsoid(actor,local([0,.132,-.104]),[.142,.067+cut*.006,.124],hair,yaw,5,12);
     const side = cut%2 ? 1 : -1;
-    ellipsoid(actor,local([side*.071,.112,-.183]),[.065,.038,.045],hair,yaw,4,8);
+    if (cut!==0) ellipsoid(actor,local([side*.071,.112,-.183]),[.065,.038,.045],hair,yaw,4,8);
+    if (cut===0) {
+      ellipsoid(actor,local([-.035,.157,-.13]),[.111,.044,.081],hair,yaw,5,10);
+      ellipsoid(actor,local([.084,.121,-.153]),[.044,.052,.044],hair,yaw,4,8);
+    }
     if (cut===1) ellipsoid(actor,local([0,.166,.074]),[.093,.091,.092],hair,yaw,5,10);
-    if (cut===2) ellipsoid(actor,local([0,-.098,.047]),[.13,.124,.088],hair,yaw,5,10);
+    if (cut===2) {
+      ellipsoid(actor,local([0,-.098,.047]),[.13,.124,.088],hair,yaw,5,10);
+      for (const sign of [-1,1]) ellipsoid(actor,local([sign*.132,-.016,-.06]),[.035,.145,.086],hair,yaw,5,9);
+    }
     if (cut===3) for (const x of [-.075,0,.075]) {
       ellipsoid(actor,local([x,.164-Math.abs(x)*.25,-.145]),[.061,.066,.071],hair,yaw,4,7);
     }
@@ -362,6 +396,21 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
       ellipsoid(actor,local([sign*.125,-.019,-.088]),[.02,.04,.027],skin,yaw,4,7);
     }
   }
+  const automatic=automaticDialogueMouth(actorKey,action,actorContext,ensembleVoice);
+  const phoneme=(actorKey?actorPhonemeAt(actorContext,p,actorMouth):undefined)??automatic;
+  if (look && actorKey && action==='speak') {
+    const skull=local([0,-.013,-.106]);
+    const eye=acting ?? {...dialogueExpression(0,0,actorKey),squint:1};
+    const iris:RGB[]=[[74,124,123],[130,86,52],[76,110,142],[90,115,74]];
+    const chin=[.96,1.10,1.035,.92][look.cut];
+    const profile=([x,y,z]:Vec)=>local([x*(1+(chin-1)*clamp(-y/.12)),y,z]);
+    sculptFace((vertices,colour,relief)=>face(actor,vertices.map(profile),colour,skull,relief),{
+      expression:eye, skin, hair:look.hair, iris:iris[look.cut],
+      eyes:eyeOpen*eye.squint, brow:faceTrack?.brow??0,
+      gaze:authoredFace ? (faceTrack?.gaze??0)*.009 : (placement?.gaze??0)*.008+(faceTrack?.gaze??0)*.004,
+      width:phoneme?.width??1,opening:actorMouth>0 ? (phoneme?.opening??actorMouth) : 0,
+    });
+  } else {
   ellipsoid(actor,local([0,-0.013,-0.115]),[0.128,0.169,0.105],skin,yaw,10,16);
   for(const side of [-1,1]){
     ellipsoid(actor,local([side*0.053,0.035,-0.207]),[0.027,closed?0.003:(0.012+reaction.alert*0.005)*eyeOpen,0.013],closed?rgb(47,32,28):rgb(202,189,175),yaw,4,8);
@@ -369,9 +418,8 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     ellipsoid(actor,local([side*0.055,0.065+reaction.alert*0.012+(faceTrack?.brow??0)*0.009,-0.203]),[0.030,0.006,0.010],rgb(63,40,33),yaw,3,8);
   }
   ellipsoid(actor,local([0,-0.018,-0.220]),[0.026,0.033,0.027],rgb(174,118,92),yaw,4,8);
-  const automatic=automaticDialogueMouth(actorKey,action,actorContext,ensembleVoice);
-  const phoneme=(actorKey?actorPhonemeAt(actorContext,p,actorMouth):undefined)??automatic;
   ellipsoid(actor,local([0,-0.078,-0.205]),[0.038*(phoneme?.width??1),0.008+clamp(automatic?automatic.opening:Math.max(phoneme?.opening??(actorMouth||0),reaction.alert*0.6))*0.021,0.012],rgb(66,36,39),yaw,4,8);
+  }
   if(action==='phone'){const pc=add(rh,[0,0.08,-0.035]);box(actor,pc,[0.105,0.195,0.026],dark);box(actor,add(pc,[0,0,-0.017]),[0.086,0.161,0.006],phone);box(actor,add(pc,[0,0.043,-0.022]),[0.063,0.013,0.003],rgb(214,235,247));}
   }
   ctx.save();

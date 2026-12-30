@@ -2953,7 +2953,7 @@ export function FilmDirectorView({
               <option value="gemini">Deutsch · Gemini Free für Erzähler und Figuren</option>
               <option value="qwen">Deutsch · Qwen ZeroGPU für Erzähler und Figuren (online)</option>
               </>}
-              <option value="local-cast">{privateVoice ? 'Deutsch · Rollen mit optionaler KI-Stimme' : 'Deutsch · eSpeak-Rollen lokal (synthetisch)'}</option>
+              <option value="local-cast">{privateVoice ? 'Deutsch · Rollenstimmen' : 'Deutsch · eSpeak-Rollen lokal (synthetisch)'}</option>
               <option value="local">Deutsch · offline (synthetische eSpeak-Stimme)</option>
               {!previewVersion && <option value="piper">Deutsch · Thorsten CC0 (Piper-Worker erforderlich)</option>}
               <option value="none">Ohne Sprecherstimme</option>

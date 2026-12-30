@@ -68,9 +68,9 @@ export function dialogueCamera(actors:readonly EnsembleActor[],shot:{actorId:str
   if(!actor || !partner || Math.abs(actor.x-partner.x)<.8)return;
   const facing=Math.sign(partner.x-actor.x);
   const p=shot.progress;
-  const travel=.105*p*p*(3-2*p);
+  const travel=.112*p*p*(3-2*p);
   return {
-    eye:[actor.x+facing*.68,1.58,actor.z-1.92+travel] as [number,number,number],
-    target:[actor.x+facing*.14,1.42,actor.z] as [number,number,number],
+    eye:[actor.x+facing*.58,1.625,actor.z-1.42+travel] as [number,number,number],
+    target:[actor.x+facing*.115,1.502,actor.z] as [number,number,number],
   };
 }
