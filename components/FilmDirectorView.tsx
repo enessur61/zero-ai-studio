@@ -27,6 +27,7 @@ import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { safeDraftForm, type DirectorDraftInput } from '../src/zero/memory/directorDrafts.ts';
 import { DialogueSample } from '../src/zero/workspace/DialogueSample.tsx';
 import { AnimeBrief, craneDraft, FilmDirectionPanel, readDirection } from '../src/zero/workspace/FilmDirectionPanel.tsx';
+import { CelAnimationPanel } from '../src/zero/workspace/CelAnimationPanel.tsx';
 import { directorClipRequirement } from '../src/zero/compiler/cinematicShots.ts';
 import { dialogueDraft, dialogueRole } from '../src/zero/workspace/dialogueDraft.ts';
 import { DirectorDraftPanel } from '../src/zero/workspace/DirectorDraftPanel.tsx';
@@ -2653,6 +2654,7 @@ export function FilmDirectorView({
         confirm={Boolean((idea.trim() && idea!==defaultIdea && idea!==craneDraft.idea) || selectedSeriesId || characterId || durationEdit!==null ||
           targetDurationSec!==80 || piperRole || localCast || (genre!=='Neo-Noir Mystery Thriller' && genre!==craneDraft.genre))}
         onLoad={loadAnime} onWrite={()=>showIdea(true)}/>}
+      <CelAnimationPanel disabled={Boolean(directing||savingRoleTake||savingGeminiVoice||videoShareInProgress)}/>
       {previewVersion && <div className="order-last min-w-0 space-y-4">
         <h2 className="text-lg font-semibold text-slate-200">Technische Tests für Schnitt, Ton und Untertitel</h2>
         <p className="text-sm text-slate-400">Diese Beispiele prüfen die Ausgabe auf deinem Gerät. Sie zeigen keine fertige Anime-Produktion.</p>

@@ -51,6 +51,9 @@ export function isSpokenStoryboard(options: VideoRenderOptions): boolean {
 interface FrameSequence {
   plan: readonly VideoFramePlanEntry[];
   signal: AbortSignal;
+  /** Optional bounded input decode. A drawing can be released again after
+   * paint. Do not fetch or decode the whole sequence before encoding. */
+  prepare?: (sceneIndex: number, localFrame: number) => Promise<void>;
   paint: (sceneIndex: number, localFrame: number) => void;
   progress?: (percent: number, label: string) => void;
   label?: string;
@@ -59,7 +62,7 @@ interface FrameSequence {
 /** Source time comes from the same cumulative frame plan as the recorder.
  * A slow encoder increases wall-clock time, never the number of skipped frames. */
 export async function writeGraphicFrames(
-  { plan, signal, paint, progress, label = 'Datenfilm' }: FrameSequence,
+  { plan, signal, prepare, paint, progress, label = 'Datenfilm' }: FrameSequence,
   add: (timestamp: number, duration: number, keyFrame: boolean) => Promise<void>,
 ) {
   const fps = VIDEO_EXPORT_FPS;
@@ -72,6 +75,7 @@ export async function writeGraphicFrames(
   for (const [scene, entry] of plan.entries()) {
     for (let frame = 0; frame < entry.frameCount; frame++) {
       signal.throwIfAborted();
+      if(prepare){await prepare(scene,frame);signal.throwIfAborted();}
       paint(scene, frame);
       signal.throwIfAborted();
       await add(index / fps, 1 / fps, frame === 0);
