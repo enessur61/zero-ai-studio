@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarRange, ChevronRight } from 'lucide-react';
 import { apiRequest } from '../../../lib/api.ts';
+import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
+import { readSeriesPlanFile,seriesPlanFile,type PortableSeriesPlan } from '../memory/seriesPlan.ts';
 import type { ContinuitySeries } from '../../types/continuity.ts';
 import type { StudioProject } from '../../types/zero.ts';
 import { type DraftReply } from '../memory/directorDrafts.ts';
@@ -27,6 +29,8 @@ interface Props {
 export function SeriesPlanPanel({series,projects,disabled,preview,onSave,onOpen,onProject}:Props) {
   const [edit,setEdit]=useState<{index:number;arc:StoryArc;revision:number}|null>(null);
   const [confirm,setConfirm]=useState<string>();
+  const [incoming,setIncoming]=useState<PortableSeriesPlan>();
+  const picker=useRef<HTMLInputElement>(null);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
   const [error,setError]=useState('');
@@ -40,6 +44,7 @@ export function SeriesPlanPanel({series,projects,disabled,preview,onSave,onOpen,
   const {rows,first,latest}=schedule;
   const {revision,arcs}=series.plan??{revision:0,arcs:[]};
   const blocked=busy||disabled;
+  const empty=!series.projectIds.length && revision===0 && !arcs.length;
   const fixed=(arc:number,phase:number)=>rows.some(row=>row.status!=='planned' &&
     row.beats.some(beat=>beat.arc===arc&&beat.phase===phase));
   function begin(arc:StoryArc,index=arcs.length) {
@@ -64,6 +69,10 @@ export function SeriesPlanPanel({series,projects,disabled,preview,onSave,onOpen,
     if (revision!==edit.revision) {setError('Die Fassung hat sich geändert. Bitte neu laden.');return;}
     const entries=[...arcs];
     entries[edit.index]={title:edit.arc.title.trim(),beats:edit.arc.beats.map(beat=>({...beat,text:beat.text.trim()}))};
+    store(entries);
+  }
+  function store(entries:StoryArc[]) {
+    if(blocked)return;
     const request={revision,arcs:entries};
     if (!isSeriesPlan(request)) {
       setError('Gib jedem Bogen einen eigenen Titel. Fülle alle drei Texte aus und ordne die Folgen zeitlich. Staffel und Folge stehen nur in den Zahlenfeldern.');
@@ -75,7 +84,22 @@ export function SeriesPlanPanel({series,projects,disabled,preview,onSave,onOpen,
       if (signal.aborted) return;
       if(response.seriesId!==series.id || !isSeriesPlan(response.plan) ||
         !sameSeriesPlan(response.plan,{revision:revision+1,arcs:entries})) throw Error('Gespeicherte Fassung nicht bestätigt. Bitte neu laden.');
-      setEdit(null);setMessage('Folgenplan gespeichert.');onSave(response.plan);
+      setEdit(null);setIncoming(undefined);setMessage('Folgenplan gespeichert.');onSave(response.plan);
+    });
+  }
+  function download() {
+    if(blocked || edit || incoming)return;
+    setError('');setMessage('');
+    try {
+      triggerBrowserDownload(seriesPlanFile(series),'ZERO-Folgenplan-'+new Date().toISOString().slice(0,10)+'.json');
+      setMessage('Download angefordert. Bitte prüfe die Datei in deinen Downloads.');
+    } catch {setError('Die Plandatei konnte nicht erstellt werden. Dein Folgenplan bleibt gespeichert.');}
+  }
+  function choose(file?:File) {
+    if(!file || !empty || edit || incoming || blocked)return;
+    void send(async signal=>{
+      const parsed=await readSeriesPlanFile(file);
+      if(!signal.aborted)setIncoming(parsed);
     });
   }
   function prepare() {
@@ -92,7 +116,25 @@ export function SeriesPlanPanel({series,projects,disabled,preview,onSave,onOpen,
       <h3 className="flex items-center gap-2 font-semibold text-sky-100"><CalendarRange size={17} aria-hidden/>Folgenplan</h3>
       {revision>0&&<span className="text-xs text-slate-300">{rows.length} Folgen · Fassung {revision}</span>}
     </div>
-    {!edit && <>
+    {incoming && <div className="space-y-2 break-words rounded-lg bg-black/20 p-3">
+      <h4 className="font-semibold">Vorlage „{incoming.title}“</h4>
+      <p className="text-xs">Prüfe die Texte für „{series.title}“. Du übernimmst nur den Plan. Die Serie behält ihren Namen und es startet kein Film.</p>
+      <div className="max-h-64 space-y-3 overflow-y-auto" aria-label="Inhalt der Vorlage">
+        {incoming.arcs.map(arc=><div key={arc.title} className="space-y-1">
+          <strong>{arc.title}</strong>
+          {arc.beats.map((beat,i)=><div key={i} className="text-xs">
+            <p className="text-sky-200">{numberLabel(beat)} · {ARC_PHASES[i]}</p>
+            <p className="whitespace-pre-wrap">{beat.text}</p>
+          </div>)}
+        </div>)}
+      </div>
+      {!empty&&<p role="alert">Diese Serie ist inzwischen belegt. Bitte lade sie neu.</p>}
+      <button type="button" className={primary+' w-full'} disabled={blocked||!empty}
+        onClick={()=>{if(empty)store(incoming.arcs);}}>Als neuen Folgenplan speichern</button>
+      <button type="button" className={secondary+' w-full'} disabled={blocked}
+        onClick={()=>{setIncoming(undefined);setError('');}}>Vorlage schließen</button>
+    </div>}
+    {!edit && !incoming && <>
       {!arcs.length&&<p className="text-xs leading-relaxed">Verteile Auslöser, Wendepunkt und Auflösung auf drei Folgen. Die Regie übernimmt nur den Text der nächsten Folge.</p>}
       {rows.length>0&&<ol className="max-h-72 space-y-1 overflow-y-auto" aria-label="Geplante Folgen">
         {rows.map(row=><li key={numberLabel(row)} className={'rounded-lg p-2 text-xs '+(row===first?'bg-sky-400/15':'bg-black/20')}>
@@ -137,6 +179,17 @@ export function SeriesPlanPanel({series,projects,disabled,preview,onSave,onOpen,
             const reply=await apiRequest<DraftReply>('/api/film/drafts',{signal});
             if(!signal.aborted)begin(harborSeries(reply));
           })}>Funkhaus-Beispiel laden</button>}
+        {empty&&<>
+          <input ref={picker} type="file" hidden accept="application/json,.json" aria-label="ZERO-Folgenplandatei"
+            onChange={event=>{const file=event.target.files?.[0];event.target.value='';choose(file);}}/>
+          <button type="button" className={secondary+' w-full'} disabled={blocked}
+            onClick={()=>picker.current?.click()}>Folgenplan aus Datei laden</button>
+        </>}
+        {arcs.length>0&&<>
+          <button type="button" className={secondary+' w-full'} disabled={blocked}
+            onClick={download}>Folgenplan als Datei sichern</button>
+          <p className="text-xs text-slate-400">Die Datei enthält die Handlung und die Folgennummern. Projekte und Medien bleiben im Studio.</p>
+        </>}
       </div>}
     </>}
     {edit&&<div className="space-y-3" onKeyDown={event=>{

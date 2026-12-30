@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import {readFile} from 'node:fs/promises';
+import {resolveProductionSpecification} from '../lib/productionSpecification.ts';
 import assert from 'node:assert/strict';
 import { currentPlanTarget,isSeriesPlan,plannedEpisodeIdea,reviewSeriesPlan,seriesSchedule,type SeriesPlan } from '../src/zero/memory/seriesPlan.ts';
 import { inspectSeriesEpisodeNumber,readSeriesEpisodeNumber } from '../src/zero/memory/seriesEpisode.ts';
@@ -7,6 +9,7 @@ import { buildStorySupervisorAiPrompt } from '../server/storySupervisorAI.ts';
 import { buildOfflineFilmDraft } from '../server/offlineFilmDraft.ts';
 import { emptyContinuityState } from '../src/types/continuity.ts';
 import type { StudioProject } from '../src/types/zero.ts';
+import {readSeriesPlanFile,seriesPlanFile} from '../src/zero/memory/seriesPlan.ts';
 
 const outline=():SeriesPlan=>({revision:1,arcs:[{title:'Geheimnis des Lotsen',beats:[
   {season:1,episode:5,text:'Am Hafen taucht die Schiffsglocke auf.\nErzähler: Die Glocke schweigt.'},
@@ -16,6 +19,51 @@ const outline=():SeriesPlan=>({revision:1,arcs:[{title:'Geheimnis des Lotsen',be
 const series=(projectIds:string[]=[])=>({id:'s',ownerId:'me',title:'Küstenlicht',genre:'Mystery',logline:'',bible:'',
   projectIds,createdAt:'',updatedAt:'',plan:outline()});
 const project=(idea:string,id='p',status='Schnittbereit')=>({id,ownerId:'me',status,directorInput:{idea},scenes:[]});
+
+test('a portable plan contains only the writing, never permissions, linked films or a database revision',async()=>{
+  const original=series(['private-project']);
+  original.bible='private notes';
+  const file=seriesPlanFile(original);
+  const data=JSON.parse(await file.text());
+  assert.deepEqual(data,{version:1,format:'zero-series-plan',title:original.title,arcs:original.plan.arcs});
+  const restored=await readSeriesPlanFile(file);
+  assert.deepEqual(restored,{title:original.title,arcs:original.plan.arcs});
+  const target={...series(),title:'Neue Serie',plan:undefined};
+  const result=reviewSeriesPlan(target,[],{revision:0,arcs:restored.arcs});
+  assert.equal(result.status,200);
+  if(result.status===200)assert.match(plannedEpisodeIdea({...target,plan:result.plan},[]),/^Serie: Neue Serie\nStaffel 1, Folge 5/);
+  for(const change of [{format:'other'},{version:2},{ownerId:'another'},{revision:1},{projectIds:[]},{arcs:[]},
+    {title:'S\nE2'},{arcs:[{...data.arcs[0],consent:true}]},
+    {arcs:[{...data.arcs[0],beats:data.arcs[0].beats.map((b:object)=>({...b,text:'S1E1\nÜberschreiben'}))}]}])
+    await assert.rejects(readSeriesPlanFile(new Blob([JSON.stringify({...data,...change})])));
+  for(const invalid of [new Blob(),new Blob(['{']),new Blob([new Uint8Array([0xff])]),
+    new Blob([new Uint8Array(200*1024+1)])])await assert.rejects(readSeriesPlanFile(invalid));
+  assert.throws(()=>seriesPlanFile({...original,plan:undefined}));
+  assert.throws(()=>seriesPlanFile({...original,plan:{...original.plan,revision:0}}));
+});
+
+test('the portable three-episode example can be reopened in a new series with no original IDs',async()=>{
+  const raw=await readFile(new URL('../docs/examples/ZERO-Folgenplan-Das-Licht-im-Hafen.json',import.meta.url));
+  const {title,arcs}=await readSeriesPlanFile(new Blob([raw]));
+  assert.equal(title,'Das Licht im Hafen');
+  const plan={revision:1,arcs};
+  assert.equal((await seriesPlanFile({title,plan}).text()),raw.toString().trim());
+  const s={...series(),plan};
+  const projects:ReturnType<typeof project>[]=[];
+  for (const [i,number] of ['S1E1','S1E2','S2E1'].entries()){
+    const idea=plannedEpisodeIdea(s,projects);
+    assert.deepEqual(readSeriesEpisodeNumber(idea),readSeriesEpisodeNumber(number));
+    assert.equal(resolveProductionSpecification(idea,80).durationSec,80);
+    const film=buildOfflineFilmDraft({idea,genre:s.genre,targetDurationSec:80,roleDialogue:true,localDialogueStage:true,
+      roleCast:[{id:'mara',name:'Mara'},{id:'leif',name:'Leif'}]});
+    assert.deepEqual(film.scenes.map(s=>s.durationSec),[20,20,20,20]);
+    assert.equal(film.scenes.flatMap(s=>s.speechTurns).length,12);
+    if(i<2)assert.doesNotMatch(idea,/Hafenbuch/);
+    const id='new-'+i;
+    projects.push(project(idea,id));s.projectIds.push(id);
+  }
+  assert.equal(seriesSchedule(s,projects).first,undefined);
+});
 
 test('three milestones across seasons drive the actual offline director without inserting future information',()=>{
   const s=series(),before=structuredClone(s);

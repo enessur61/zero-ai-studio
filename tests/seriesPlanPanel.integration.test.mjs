@@ -5,6 +5,7 @@ import { harborSeries } from '../src/zero/studio/harborSeries.ts';
 import { resolveProductionSpecification } from '../lib/productionSpecification.ts';
 import { resolveSceneSounds } from '../lib/sceneSound.ts';
 import { buildOfflineFilmDraft } from '../server/offlineFilmDraft.ts';
+import { seriesPlanFile } from '../src/zero/memory/seriesPlan.ts';
 
 test('private example takes only the two local, unlinked drafts and a new original third script',()=>{
   const entry={idea:'Erste Folge',genre:'Mystery',seriesId:'',durationSec:80,characterId:'',narration:'local-cast'};
@@ -142,5 +143,43 @@ test('plan editor handles conflicts, preserves unsaved input and loads only the 
   assert.match(document.body.textContent,/mehrfach belegt/i);
   assert.equal(control('Projekt S1 · F1'),null);
   assert.equal(button('S1 · F1 öffnen'),undefined);
+  assert.deepEqual(outside,[]);
+
+  const file=seriesPlanFile(series);
+  const original=series;
+  const imported=[];
+  series={...original,title:'Ziel',projectIds:[],plan:undefined};
+  const empty=async()=>act(async()=>root.render(createElement(SeriesPlanPanel,{
+    series,projects:[{...stored,id:'intervening'}],disabled:false,preview:false,onSave:plan=>imported.push(plan),
+    onOpen:()=>outside.push('production'),onProject:()=>outside.push('open'),
+  })));
+  const pick=async blob=>act(async()=>{
+    const input=control('ZERO-Folgenplandatei');
+    Object.defineProperty(input,'files',{value:[blob],configurable:true});
+    input.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  });
+  await empty();
+  await pick(new Blob(['{}']));
+  assert.match(document.body.textContent,/Keine gültige/);
+  await pick(file);
+  assert.match(document.body.textContent,/Vorlage „Küste“/);
+  assert.match(document.body.textContent,/Eine geheime Kiste/);
+  assert.equal(writes.length,3);
+  await click('Vorlage schließen');
+  assert.equal(writes.length,3);
+  await pick(file);
+  series={...series,projectIds:['intervening']};
+  await empty();
+  assert.equal(button('Als neuen Folgenplan speichern').disabled,true);
+  await click('Vorlage schließen');
+  assert.equal(control('ZERO-Folgenplandatei'),null);
+  series={...series,projectIds:[]};
+  await empty();
+  await pick(file);
+  await click('Als neuen Folgenplan speichern');
+  assert.equal(writes.length,4);
+  assert.deepEqual(writes.at(-1),{revision:0,arcs:original.plan.arcs});
+  assert.deepEqual(imported,[original.plan]);
+  assert.equal(series.title,'Ziel');
   assert.deepEqual(outside,[]);
 });

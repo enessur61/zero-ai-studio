@@ -58,6 +58,40 @@ export function isSeriesPlan(value:unknown):value is SeriesPlan {
   return new TextEncoder().encode(JSON.stringify(value)).length<=192*1024;
 }
 
+const FILE_LIMIT=200*1024;
+const FILE_TYPE='zero-series-plan';
+export type PortableSeriesPlan={title:string;arcs:StoryArc[]};
+
+// Only authored text and episode numbers travel with a template. Never carry
+// a database revision, owner, project, checkpoint, consent or status across.
+export function seriesPlanFile(series:Pick<Series,'title'|'plan'>):Blob {
+  const {title,plan}=series;
+  if(!text(title,160) || /[\r\n]/u.test(title) || !isSeriesPlan(plan) || !plan.arcs.length || !plan.revision)
+    throw Error('Bitte speichere zuerst einen gültigen Folgenplan mit einzeiligem Serientitel.');
+  // Rebuild in a stable order even if PostgreSQL has reordered JSONB keys.
+  const arcs=plan.arcs.map(arc=>({title:arc.title,beats:arc.beats.map(({season,episode,text})=>({season,episode,text}))}));
+  const body=JSON.stringify({format:FILE_TYPE,version:1,title,arcs});
+  const result=new Blob([body],{type:'application/json'});
+  if(result.size>FILE_LIMIT)throw Error('Diese Vorlage ist zu groß.');
+  return result;
+}
+
+export async function readSeriesPlanFile(file:Blob):Promise<PortableSeriesPlan>{
+  if(!file || !Number.isSafeInteger(file.size) || file.size<1 || file.size>FILE_LIMIT)
+    throw Error('Bitte wähle eine ZERO-Folgenplandatei bis 200 KiB.');
+  let data:unknown;
+  try {
+    const bytes=await file.arrayBuffer();
+    if(bytes.byteLength!==file.size)throw Error();
+    data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  } catch {throw Error('Die Folgenplandatei ist nicht lesbar.');}
+  if(!exact(data,['format','version','title','arcs']) || data.format!==FILE_TYPE || data.version!==1 ||
+     !text(data.title,160) || /[\r\n]/u.test(data.title))throw Error('Keine gültige ZERO-Folgenplandatei.');
+  const check={revision:0,arcs:data.arcs};
+  if(!isSeriesPlan(check) || !check.arcs.length)throw Error('Die Datei enthält keinen gültigen Handlungsbogen.');
+  return {title:data.title,arcs:check.arcs};
+}
+
 // Match only numbered projects already linked by the owner. Occupied numbers
 // say nothing about the content or artistic quality of a completed film.
 export function seriesSchedule(series:Series,projects:readonly Film[]) {

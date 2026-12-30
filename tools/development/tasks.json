@@ -413,6 +413,7 @@
         "server/filmDirection.ts",
         "src/zero/memory/seriesEpisode.ts",
         "src/zero/memory/seriesPlan.ts",
+        "docs/examples/ZERO-Folgenplan-Das-Licht-im-Hafen.json",
         "tests/seriesPlan.test.ts",
         "tests/filmDirection.test.ts",
         "src/routes/continuity.ts",
