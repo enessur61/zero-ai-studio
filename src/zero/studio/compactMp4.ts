@@ -7,11 +7,12 @@ import { createVideoChunkSink } from '../../../lib/videoChunkSink.ts';
 import { VIDEO_EXPORT_FPS } from '../../../lib/videoFramePlan.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from '../../../lib/videoValidation.ts';
 import { createDataFilmTarget } from './dataFilmFrames.ts';
+import { captionChanges,inspectCaptionKeys,protectCaptionChange,type CaptionKeys } from './captionChanges.ts';
 
 // Decimal MB. Never require that an upload destination accepts 20 MiB.
 export const COMPACT_LIMIT = 20_000_000;
 type Source = Pick<VideoRenderResult,'blob'|'sizeBytes'|'durationSec'|'mimeType'|'hasAudioTrack'|
-  'audioTrackMetadataVerified'|'audioPlaybackVerified'|'videoDecodeVerified'>;
+  'audioTrackMetadataVerified'|'audioPlaybackVerified'|'videoDecodeVerified'|'subtitleSrt'>;
 const unsupported = 'Für diese Kopie braucht ZERO einen geprüften 24-fps-Film bis 120 Sekunden in 9:16 oder 16:9 mit H.264 und optionalem Stereo-AAC.';
 const tooLarge = 'Der Browser hält die Grenze von 20 MB bei diesem Film nicht ein.';
 const invalidAudio = 'Die Tonspur der Kopie stimmt nicht mit dem Original überein.';
@@ -73,7 +74,8 @@ async function compareAudio(original:InputAudioTrack,copy:InputAudioTrack,count:
 
 /** Derive one local copy from an existing verified file. No timeline render,
  * project mutation, archive replacement, upload or implicit download. */
-export async function createCompactMp4(source:Source,signal:AbortSignal,onProgress?:(percent:number)=>void):Promise<Blob> {
+export async function createCompactMp4(source:Source,signal:AbortSignal,onProgress?:(percent:number)=>void,
+                                       onCaptionKeys?:(checks:CaptionKeys)=>void):Promise<Blob> {
   signal.throwIfAborted();
   if(!canMakeCompactCopy(source))throw Error(unsupported);
   const before=await inspect(source.blob,source,signal);
@@ -109,10 +111,12 @@ export async function createCompactMp4(source:Source,signal:AbortSignal,onProgre
         },
       })),
     });
+    const changes=captionChanges(source.subtitleSrt,source.durationSec);
     job=await Conversion.init({
       input,output,tracks:'primary',showWarnings:false,tags:{},
       // Explicit fps matters for WebKit encoder rate control.
       video:{...settings,codec:'avc',forceTranscode:true,fit:'contain',keyFrameInterval:2,
+        process:changes?sample=>{protectCaptionChange(sample,changes);return sample;}:undefined,
         maximumPacketCount:before.video.sampleCount+8},
       audio:before.audio?{codec:'aac',maximumPacketCount:before.audio.sampleCount+8}:{discard:true},
     });
@@ -131,8 +135,18 @@ export async function createCompactMp4(source:Source,signal:AbortSignal,onProgre
     signal.throwIfAborted();
     onProgress?.(97);
     const after=await inspect(result,source,signal);
+    if(changes || (audio && before.audio))copy=open(result);
+    let checked:CaptionKeys|undefined;
+    if(changes){
+      if(!copy)throw Error(unsupported);
+      const {EncodedPacketSink}=await import('mediabunny');
+      const track=await copy.getPrimaryVideoTrack();
+      if(!track || await track.getCodec()!=='avc')throw Error(unsupported);
+      const packets=new EncodedPacketSink(track).packets(undefined,undefined,{verifyKeyPackets:true});
+      checked=await inspectCaptionKeys(packets,changes,source.durationSec,signal);
+    }
     if(audio && before.audio){
-      copy=open(result);
+      if(!copy)throw Error(invalidAudio);
       const next=await copy.getPrimaryAudioTrack();
       if(!next || !after.audio || await next.getCodec()!=='aac' || await next.getNumberOfChannels()!==2 ||
         await next.getSampleRate()!==48000 || after.audio.sampleCount!==before.audio.sampleCount ||
@@ -148,6 +162,8 @@ export async function createCompactMp4(source:Source,signal:AbortSignal,onProgre
     try {
       signal.throwIfAborted();
       if(decoded.width!==settings.width || decoded.height!==settings.height)throw Error(unsupported);
+      if(checked)onCaptionKeys?.({...checked,portrait:settings.height>settings.width});
+      signal.throwIfAborted();
       return result;
     } finally { URL.revokeObjectURL(decoded.videoUrl); }
   } catch(error){

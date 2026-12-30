@@ -55,6 +55,15 @@ test('local compact copies release the same share gate on background, rejection 
   const pending={...video,blob:new Pending([blob],{type:blob.type})};
   gate.updateCurrent(pending,'p','p');
   await render(pending);
+  assert.doesNotMatch(document.body.textContent,/keine geprüfte Kopie/);
+  await click();
+  assert.equal(isVideoShareLeaseActive(),true);
+  gate.updateCurrent(video,'p','p');
+  await render();
+  assert.equal(isVideoShareLeaseActive(),false);
+  assert.doesNotMatch(document.body.textContent,/Kopie abbrechen|abgebrochen|keine geprüfte Kopie/);
+  gate.updateCurrent(pending,'p','p');
+  await render(pending);
   await click();
   assert.equal(isVideoShareLeaseActive(),true);
   assert.equal(gate.begin(pending,'p','p'),null);

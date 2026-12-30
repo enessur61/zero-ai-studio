@@ -11,9 +11,10 @@ export function readLipPixels(rgba:Uint8Array|Uint8ClampedArray):LipMeasurement|
   // Relative colour and brightness allow the key light to change.
   const skin=(i:number)=>rgba[i+3]===255 && rgba[i]>=67 && rgba[i]>rgba[i+1]*1.12 &&
     rgba[i]>rgba[i+2]*1.16 && rgba[i+1]>=36 && rgba[i+1]>rgba[i+2]*.81;
-  const point=(x:number,y:number)=>{
+  const point=(x:number,y:number,inside=false)=>{
     const i=y*stride+4*x, up=i-14*stride, down=i+14*stride;
-    if(!skin(up)||!skin(down) || rgba[i+3]!==255 || rgba[i]<18 || rgba[i+1]>=rgba[i]*.80)return 0;
+    if(!skin(up)||!skin(down) || rgba[i+3]!==255 || rgba[i]<18 ||
+        rgba[i+1]>=rgba[i]*(inside?.95:.80))return 0;
     const floor=Math.min(rgba[up],rgba[down]);
     if(floor<Math.max(rgba[up],rgba[down])*.61)return 0;
     const ratio=rgba[i]/floor;
@@ -21,7 +22,17 @@ export function readLipPixels(rgba:Uint8Array|Uint8ClampedArray):LipMeasurement|
     // mouth interior slightly blue. Only allow that hue deep in a trough,
     // between two verified skin patches, never on a lighter lip edge.
     if(rgba[i]<=rgba[i+2]*(ratio<.57?.8:1.04))return 0;
-    if (ratio>=.88 || rgba[i+1]>.84*Math.min(rgba[up+1],rgba[down+1]))return 0;
+    const green=Math.min(rgba[up+1],rgba[down+1]);
+    if(rgba[i+1]>.84*green)return 0;
+    if(ratio>=.88){
+      // At warm key lights a sealed lip can be almost as red as skin.
+      // Require a sharp local green drop with visible skin on both sides.
+      if(ratio>1.02 || rgba[i+1]>.62*green || rgba[i+1]>.46*rgba[i] ||
+          rgba[i+2]>.72*rgba[i])return 0;
+      for(const near of [i-5*stride,i+5*stride]){
+        if(!skin(near) || rgba[near+1]<green*.8)return 0;
+      }
+    }
     return ratio<.57?2:1;
   };
   const columns:Array<{x:number;y:number;depth:number}[]>=[];
@@ -30,10 +41,20 @@ export function readLipPixels(rgba:Uint8Array|Uint8ClampedArray):LipMeasurement|
     for(let y=230;y<=310;y++){
       const n=point(x,y);
       if(!n)continue;
-      let end=y,depth=Number(n===2);
+      let end=y,depth=Number(n===2),last=n,joined=false;
       while(end<310) {
         const next=point(x,end+1);
-        if(!next)break;
+        if(!next){
+          // H.264 can round the chroma of one dark row towards grey.
+          // Bridge it only between two deep, normally qualified rows.
+          // Never start a region on it or span a bright line of teeth.
+          if(joined || last!==2 || end+2>310 || point(x,end+1,true)!==2 || point(x,end+2)!==2)break;
+          joined=true;
+          end+=2;
+          depth+=2;
+          continue;
+        }
+        last=next;
         end++;
         if(next===2)depth++;
       }

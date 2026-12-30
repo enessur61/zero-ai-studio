@@ -8,12 +8,12 @@ const lowerBands = Object.values<SafeArea>(SOCIAL_SAFE_AREAS).map(area => {
   const [top, bottom, left, right] = area.clearBandsTopToBottom.at(-1)!;
   return { top: top / area.height, bottom: bottom / area.height, left: left / area.width, right: right / area.width };
 });
-const portraitCaptionArea = {
+export const portraitCaptionArea = Object.freeze({
   top: Math.max(...lowerBands.map(band => band.top)),
   bottom: Math.min(...lowerBands.map(band => band.bottom)),
   left: Math.max(...lowerBands.map(band => band.left)),
   right: Math.min(...lowerBands.map(band => band.right)),
-};
+});
 
 export interface SubtitleScene {
   subtitleText?: string;
@@ -109,7 +109,8 @@ export function videoSubtitlesToSrt(cues: readonly (readonly SubtitleCue[])[], f
 
 /** Strict structure for ZERO-generated UTF-8 SRT artifacts. Times remain
  * estimates, not word alignment or evidence of actual spoken dialogue. */
-export function inspectStudioSrt(text: string): { cues: number; endMs: number } {
+export function readStudioSrt(text: string): { startMs:number; endMs:number; text:string }[] {
+  const rows:{startMs:number;endMs:number;text:string}[]=[];
   const fail = () => new Error('SRT-Nummerierung, Zeitachse oder Text ungültig.');
   if (typeof text !== 'string' || !text || text.length > 48 * 1024 || new TextEncoder().encode(text).length > 48 * 1024 ||
       /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text)) throw fail();
@@ -129,8 +130,14 @@ export function inspectStudioSrt(text: string): { cues: number; endMs: number } 
     const start = timestamp(match[1]), end = timestamp(match[2]);
     if (start < endMs || end <= start || end > 1200_000) throw fail();
     endMs = end;
+    rows.push({startMs:start,endMs:end,text:lines[0]});
   }
-  return { cues: blocks.length, endMs };
+  return rows;
+}
+
+export function inspectStudioSrt(text: string): { cues: number; endMs: number } {
+  const rows=readStudioSrt(text);
+  return {cues:rows.length,endMs:rows[rows.length-1].endMs};
 }
 
 /** Readable captions in the central social-video safe area, independent of resolution. */

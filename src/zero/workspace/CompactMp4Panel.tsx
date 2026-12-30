@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { CaptionReviewPanel } from './CaptionReview.tsx';
+import type { CaptionKeys } from '../studio/captionChanges.ts';
 import { watchStudioBackground } from '../kernel/studioOperationLease.ts';
 import { canMakeCompactCopy, COMPACT_LIMIT, createCompactMp4 } from '../studio/compactMp4.ts';
 import { shareOrDownloadVideo } from '../../../lib/videoExport.ts';
@@ -23,13 +25,14 @@ export function CompactMp4Panel({video,projectId,title,gate,disabled,onBusy,onSt
   const [progress,setProgress]=useState<number|null>(null);
   const [message,setMessage]=useState('');
   const [fallback,setFallback]=useState(false);
-  const [ready,setReady]=useState<{original:VideoRenderResult;copy:Blob}>();
-  const copy=ready?.original===video?ready.copy:undefined;
+  const [ready,setReady]=useState<{original:VideoRenderResult;projectId:string;copy:Blob;keys?:CaptionKeys}>();
+  const copy=ready?.original===video && ready.projectId===projectId?ready.copy:undefined;
 
   useEffect(()=>{
     mounted.current=true;
+    setProgress(null);setReady(undefined);setMessage('');setFallback(false);
     return ()=>{mounted.current=false;running.current?.abort();};
-  },[video]);
+  },[video,projectId]);
   if(!canMakeCompactCopy(video))return null;
 
   async function convert() {
@@ -46,18 +49,19 @@ export function CompactMp4Panel({video,projectId,title,gate,disabled,onBusy,onSt
     const stop=watchStudioBackground(()=>controller.abort());
     try {
       onStart();
+      let keys:CaptionKeys|undefined;
       const blob=await createCompactMp4(video,controller.signal,value=>{
         if(current())setProgress(value);
-      });
+      },verified=>{keys=verified;});
       controller.signal.throwIfAborted();
       if(current() && blob.type==='video/mp4' && blob.size>0 && blob.size<COMPACT_LIMIT){
-        setReady({original:video,copy:blob});
+        setReady({original:video,projectId,copy:blob,keys});
         setMessage('Kopie geprüft. Zum Speichern bitte erneut tippen.');
       }
     } catch(error) {
       if(current())setMessage(controller.signal.aborted
         ? 'Erstellung abgebrochen. Das Original bleibt verfügbar.'
-        : error instanceof Error && /^(Für diese Kopie|Der Browser hält|Die Tonspur der Kopie)/u.test(error.message)
+        : error instanceof Error && /^(Für diese Kopie|Der Browser hält|Die Tonspur der Kopie|Die Bildzeiten der Kopie)/u.test(error.message)
           ? error.message+' Das Original bleibt verfügbar.'
           : 'Auf diesem Gerät konnte ZERO keine geprüfte Kopie erstellen. Du kannst das Original speichern.');
     } finally {
@@ -110,6 +114,8 @@ export function CompactMp4Panel({video,projectId,title,gate,disabled,onBusy,onSt
     </>}
     {message && <p role="status">{message}</p>}
     {copy && <>
+      {ready?.keys && <CaptionReviewPanel video={video} copy={copy} projectId={projectId} keys={ready.keys}
+        gate={gate} disabled={disabled} onBusy={onBusy} onStart={onStart}/>}
       <button type="button" className={button} disabled={disabled} onClick={()=>share()}>Kopie speichern / teilen</button>
       {fallback && <button type="button" className={button} disabled={disabled} onClick={()=>share(true)}>Kopie direkt herunterladen</button>}
       <button type="button" disabled={disabled} onClick={()=>{setReady(undefined);setFallback(false);setMessage('');}}

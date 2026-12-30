@@ -61,6 +61,44 @@ test('mouth inspection uses a visible trough in actual pixels and can abstain',(
   assert.equal(readLipPixels(covered),undefined);
 });
 
+test('one compressed row cannot separate an open mouth from its lower lip',()=>{
+  const picture=box(10,.9);
+  for(let x=160;x<197;x++){
+    // At very low intensity, a one-count rounding of green changes the
+    // chroma classification. A broad lip below must not win on its own.
+    picture.set([30,25,22,255],4*(278*width+x));
+    for(let y=280;y<282;y++)picture.set([128,53,66,255],4*(y*width+x));
+  }
+  for(let y=279;y<282;y++)for(const x of [159,197])
+    picture.set([126,61,75,255],4*(y*width+x));
+  assert.equal(readLipPixels(picture)?.shape,'open');
+  for(const colour of [[30,25,22],[230,225,222],[35,26,118]]){
+    const empty=box(0,1);
+    for(let y=270;y<280;y++)for(let x=160;x<197;x++)empty.set([...colour,255],4*(y*width+x));
+    assert.equal(readLipPixels(empty),undefined);
+  }
+});
+
+test('a narrow warm lip has local green contrast when the red channel nearly matches skin',()=>{
+  const picture=box(0,1);
+  const band=(rgb:number[],start:number,stop:number)=>{
+    for(let y=start;y<stop;y++)for(let x=162;x<193;x++)picture.set([...rgb,255],4*(y*width+x));
+  };
+  for(const light of [.75,1,1.3]){
+    const colour=(rgb:number[])=>rgb.map(v=>v*light);
+    band(colour([118,74,51]),240,300);
+    band(colour([110,38,33]),268,270);
+    assert.equal(readLipPixels(picture)?.shape,'sealed');
+    for(const paint of [[117,57,38],[108,51,80],[124,31,20],[109,39,99]]){
+      band(colour(paint),268,270);
+      assert.equal(readLipPixels(picture),undefined);
+    }
+    // A broad flat patch alone is not a closed mouth.
+    band(colour([110,38,33]),265,277);
+    assert.equal(readLipPixels(picture),undefined);
+  }
+});
+
 test('a dark desaturated band inside the lips stays open after a small chroma rounding change',()=>{
   const picture=box(6,.9);
   for(let blue=42;blue<=52;blue++) {
