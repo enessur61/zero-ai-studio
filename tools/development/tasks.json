@@ -663,7 +663,10 @@
         "server/wanJobList.ts",
         "tests/projectVideoPlayback.test.ts",
         "tests/wanJobList.test.ts",
-        "tests/videoStudioProjectLifecycle.test.ts"
+        "tests/videoStudioProjectLifecycle.test.ts",
+        "src/zero/workspace/DialogueSample.tsx",
+        "src/zero/workspace/dialogueDraft.ts",
+        "tests/dialogueDraft.test.ts"
       ],
       "tests": [
         "tests/timelineSaveQueue.test.ts",
@@ -719,7 +722,8 @@
         "tests/geminiRoleVoice.test.ts",
         "tests/projectVideoPlayback.test.ts",
         "tests/wanJobList.test.ts",
-        "tests/videoStudioProjectLifecycle.test.ts"
+        "tests/videoStudioProjectLifecycle.test.ts",
+        "tests/dialogueDraft.test.ts"
       ]
     },
     {

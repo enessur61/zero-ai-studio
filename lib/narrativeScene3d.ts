@@ -209,7 +209,9 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   }
   const giver=ensemble?.mode==='dialog' && !ensemble.blocking ? lanternGiver(context,duration) : undefined;
   const lamp=giver ? lanternAt(t,giver) : undefined;
-  const dialogue=ensemble?.mode==='dialog' && (!lamp || t>=6.1) && ensembleVoice?.shot && !spatial.framing &&
+  const response=station==='harbor-window' ? ensembleVoice?.harborResponseSec : undefined;
+  const showingLights=response!==undefined && response>=-.12 && response<3.25;
+  const dialogue=ensemble?.mode==='dialog' && !showingLights && (!lamp || t>=6.1) && ensembleVoice?.shot && !spatial.framing &&
     !/Kameraregie:|Kameraperspektive:|Kamerapfad:|Totale|durchgehende Einstellung|ohne (?:Kamerawechsel|Schnitt)|Plansequenz/iu.test(context)
     ? dialogueCamera(placements,ensembleVoice.shot) : undefined;
   const lens=dialogue ?? groupCamera;
@@ -469,7 +471,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   }
   ctx.save();
   try{
-    if (station) paintSignalRoom(ctx,width,height,station,timeOfDay,t,point=>projectNarrativePoint(camera,point));
+    if (station) paintSignalRoom(ctx,width,height,station,timeOfDay,t,point=>projectNarrativePoint(camera,point),response);
     else if (exterior) paintLandscape(ctx,width,height,exterior,timeOfDay,t,point=>projectNarrativePoint(camera,point),coastalLens);
     else { ctx.fillStyle='#192537';ctx.fillRect(0,0,width,height); }
     paint(ctx,camera,room,true,lighting,lamp);

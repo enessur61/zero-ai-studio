@@ -25,6 +25,8 @@ import { restoreDirectorProjectForm, findDirectorSeries, directorPilotReference,
 import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedThorstenRuntime } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { safeDraftForm, type DirectorDraftInput } from '../src/zero/memory/directorDrafts.ts';
+import { DialogueSample } from '../src/zero/workspace/DialogueSample.tsx';
+import { dialogueDraft, dialogueRole } from '../src/zero/workspace/dialogueDraft.ts';
 import { DirectorDraftPanel } from '../src/zero/workspace/DirectorDraftPanel.tsx';
 import { CompactMp4Panel } from '../src/zero/workspace/CompactMp4Panel.tsx';
 import { SeriesPlanPanel } from '../src/zero/workspace/SeriesPlanPanel.tsx';
@@ -220,9 +222,8 @@ export function FilmDirectorView({
   const [watchExample, setWatchExample] = useState(false);
   const revealExample = useRef(false);
   const examplePlayerRef = useRef<HTMLVideoElement | null>(null);
-  const [idea, setIdea] = useStudioDraft<string>('film-idea',
-    initialIdea ?? 'Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.'
-  );
+  const defaultIdea='Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.';
+  const [idea, setIdea] = useStudioDraft<string>('film-idea',initialIdea ?? defaultIdea);
   const [genre, setGenre] = useStudioDraft<string>('film-genre', 'Neo-Noir Mystery Thriller');
   const fieldId = useId();
   const [targetDurationSec, saveDuration] = useStudioDraft<number>('film-duration', FILM_PRODUCTION_DEFAULT_DURATION_SEC, value => Number.isInteger(value) && value >= 20 && value <= FILM_PRODUCTION_MAX_DURATION_SEC);
@@ -910,6 +911,13 @@ export function FilmDirectorView({
     narration: localCast ? piperRole ? 'choose' : 'local-cast' : !autoVoice && !roleDialogue && (voiceMode === 'local' || voiceMode === 'none')
       ? voiceMode : 'choose',
   };
+  function loadDialogueSample() {
+    if (!privateVoice || !openManualDraft(dialogueDraft))return false;
+    setPiperRole(dialogueRole);
+    setOpenedProjectNotice('Die letzte Schicht ist geladen. Du kannst den Text ändern. Jaro ist für Thorsten ausgewählt. Starte die Aufnahme mit „Film produzieren (MP4)“.');
+    window.requestAnimationFrame(()=>document.getElementById(fieldId+'-idea')?.scrollIntoView?.({block:'center'}));
+    return true;
+  }
   function openManualDraft(draft:DirectorDraftInput):boolean {
     if (productionAbortControllerRef.current || savingRoleTakeRef.current || savingGeminiVoice || videoShareInProgress) return false;
     setBriefLink('');
@@ -2594,6 +2602,12 @@ export function FilmDirectorView({
         </p>
       </div>
 
+      {previewVersion && <DialogueSample canRecord={privateVoice} visible={visible}
+        busy={directing || savingRoleTake || savingGeminiVoice || videoShareInProgress || Boolean(activePause)}
+        confirmReplacement={Boolean((idea.trim() && idea!==defaultIdea && idea!==dialogueDraft.idea) ||
+          selectedSeriesId || durationEdit!==null || targetDurationSec!==80 || (piperRole && piperRole!==dialogueRole) ||
+          (genre!=='Neo-Noir Mystery Thriller' && genre!==dialogueDraft.genre))}
+        onLoad={loadDialogueSample}/>}
       {previewVersion && (
         <section aria-label="Lokaler Testfilm" className="space-y-3 rounded-2xl border border-emerald-300/25 bg-emerald-400/5 p-4">
           <div className="flex items-center gap-2 text-emerald-200">
@@ -2973,6 +2987,9 @@ export function FilmDirectorView({
             <span className="block text-xs leading-relaxed text-slate-300">{piperRole
               ? 'Die private Vorschau spricht diese Rolle mit Piper auf der eigenen CPU. Die anderen Stimmen entstehen im Browser. Keine Übertragung an externe KI-Dienste. Bei einem neuen Entwurf die Stimme erneut auswählen.'
               : 'Schreibe Dialogzeilen mit Namen, um eine Rolle auszuwählen. Du kannst einer neuen Figur die deutsche Stimme Thorsten geben.'}</span>
+            <span className="block text-xs leading-relaxed text-slate-300">
+              Spielanweisung direkt vor dem Satz, etwa „Dialog [Jaro]: (leise) Bleib bei mir.“ Möglich sind leise, traurig, dringend, freudig, aufbauend und nachlassend. Die Klammer wird nicht mitgesprochen.
+            </span>
           </label>}
           {localCast ? <p className="text-xs text-emerald-200">
             Schreibe pro Szene getrennte Zeilen wie „Besetzung: [Mira, Jan]“,

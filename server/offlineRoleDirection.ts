@@ -1,7 +1,25 @@
 import { readSpeechTurns } from '../lib/sceneSpeech.ts';
+import type { NarratorDirection } from '../lib/narratorDirection.ts';
 
 export interface OfflineCastMember { id: string; name: string }
-interface Turn { speakerId: string | null; text: string }
+interface Turn { speakerId: string | null; text: string; performance?:NarratorDirection }
+const actorNotes=new Map<string,NarratorDirection>([
+  ['leise','actor-quiet'],['traurig','actor-sad'],['dringend','actor-urgent'],
+  ['freudig','actor-joyful'],['aufbauend','actor-escalating'],['nachlassend','actor-release'],
+]);
+
+/** Strip only the exact leading actor direction. Ordinary parentheses and
+ * the original written brief are preserved. Never feed an acting note to TTS. */
+function performed(text:string) {
+  const cue=/^\(([^()\n]{1,24})\)(?:\s+|$)/u.exec(text);
+  const performance=cue && actorNotes.get(cue[1].toLocaleLowerCase('de-DE'));
+  if(!cue || !performance)return {text};
+  const line=text.slice(cue[0].length).trim();
+  if(!line || /^\((?:leise|traurig|dringend|freudig|aufbauend|nachlassend)\)(?:\s|$)/iu.test(line)) {
+    throw Error('Bitte je Dialogzeile eine Spielanweisung und einen gesprochenen Satz angeben.');
+  }
+  return {text:line,performance};
+}
 export interface OfflineRoleBeat {
   visible?: string[];
   named: boolean;
@@ -37,7 +55,7 @@ export function createOfflineRoleDirection(cast: readonly OfflineCastMember[] | 
     if (/^Dialog\s+\[/iu.test(clause)) {
       const match = /^Dialog\s+\[([^\[\]]{1,100})\]:\s*(.+)$/iu.exec(clause);
       if (!match || !match[2].trim()) throw new Error('Ungültige benannte Dialogzeile.');
-      beat.ordered.push({speakerId:resolve(match[1]),text:match[2].trim()});
+      beat.ordered.push({speakerId:resolve(match[1]),...performed(match[2].trim())});
       beat.named = true;
       return true;
     }

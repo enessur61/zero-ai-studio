@@ -1,13 +1,31 @@
-import type { SignalRoom } from '../../../lib/stageLocation.ts';
+import { signalRoomForLocation, type SignalRoom } from '../../../lib/stageLocation.ts';
 import { paintLandscape } from '../../../lib/stageLandscape.ts';
 
 type Vec = [number, number, number];
 type Project = (point:Vec)=>{x:number; y:number; depth:number}|null;
 
+/** Cue only the first explicitly visible speaking turn of the verified
+ * fitted role track. An absent, inaudible or unverified cue lights nothing. */
+export function harborCallFrame(scene:{location?:string;videoPrompt?:string;characterIds?:readonly string[];
+  speechTurns?:readonly {speakerId:string}[]},track:{labels:Int16Array;frames:Float32Array},fps:number) {
+  const prompt=scene.videoPrompt??'';
+  if(signalRoomForLocation(scene.location??'')!=='harbor-window' ||
+     !/gehen nach dem ersten (?:Ruf|Dialog) die Lichter am Kai an[.!]/iu.test(prompt) ||
+     /\b(?:nicht|ohne|niemals|kein(?:e|en)?)\b/iu.test(prompt) ||
+     scene.characterIds?.length!==2 || !scene.speechTurns?.length ||
+     !Number.isInteger(fps) || fps<1 || fps>60 ||
+     track.labels.length!==track.frames.length || track.labels.length>5401)return;
+  const n=scene.speechTurns.findIndex(t=>t.speakerId!=='narrator' && scene.characterIds!.includes(t.speakerId));
+  if(n<0)return;
+  for(let i=track.labels.length-1;i>=0;i--) {
+    if(track.labels[i]===n && track.frames[i]>0 && track.frames[i]<=1)return i+1+Math.ceil(.09*fps);
+  }
+}
+
 // Shallow scenic flats share world units with the actors. The actual eye and
 // lens project every point, including those on both sides of the window.
 export function paintSignalRoom(ctx: CanvasRenderingContext2D, width:number, height:number, type:SignalRoom,
-  time:string, seconds:number, project:Project) {
+  time:string, seconds:number, project:Project, responseSec?:number) {
   const tau=Math.PI*2;
   const wallZ=2.35;
   const polygon=(fill:string,points:Vec[])=>{
@@ -35,6 +53,33 @@ export function paintSignalRoom(ctx: CanvasRenderingContext2D, width:number, hei
   const booth=type==='radio';
   if(window){
     paintLandscape(ctx,width,height,'harbor',time,seconds,project);
+    if(responseSec!==undefined && Number.isFinite(responseSec)){
+      // The quay is across the water. Light spreads from the centre
+      // towards both edges and is reflected below the same world point.
+      rect('#142839',-15,.08,30,.32,16);
+      for(let i=-9;i<=9;i++){
+        const x=i*1.41,top=2.16+.25*Math.sin(i*3.86)+.14*Math.sin(i*2.7),z=16.5;
+        rect(i%3?'#293f52':'#344456',x-.67,.38,1.34,top-.38,z);
+        polygon('#142233',[[x-.76,top,z],[x,top+.53,z],[x+.76,top,z]]);
+        const since=responseSec-Math.abs(i)*.27-(i<0?.14:0);
+        const brightness=Math.max(0,Math.min(1,since/.34));
+        for(const row of [0,1])for(const side of [-1,1]){
+          const wx=x+side*.325,wy=.55+row*.68;
+          rect('#112738',wx-.145,wy,.29,.45,z-.03);
+          if(brightness>0){
+            rect('rgba(255,209,111,'+brightness+')',wx-.133,wy+.012,.266,.42,z-.04);
+            rect('#47352f9a',wx-.012,wy,.024,.44,z-.05);
+          }
+        }
+        if(brightness>0) {
+          for(let j=0;j<7;j++){
+            const w=.43-j*.034;
+            rect('rgba(251,187,86,'+(brightness*(.60-j*.075))+')',
+              x-w/2+.11*Math.sin(j+seconds*2+i),.04,w,.024,15.92-j*.54);
+          }
+        }
+      }
+    }
     rect('#122334',-15,0,30,.76);
     rect('#0c1a28',-15,3.54,30,9);
     // Wide panes leave the sight line to the lighthouse and horizon open.

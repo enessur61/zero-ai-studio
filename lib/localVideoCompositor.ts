@@ -13,6 +13,7 @@ import { dialogueShots, dialogueShotAt, type DialogueShot } from '../src/zero/st
 import { articulateMouth, speechCues, type MouthCue } from '../src/zero/studio/speechSpectrum.ts';
 import { LOCAL_ROLE_MODEL, matchesLocalRoleTake } from '../src/zero/memory/localCast.ts';
 import { bindSpeechClock } from '../src/zero/studio/speechClock.ts';
+import { harborCallFrame } from '../src/zero/studio/signalRoom.ts';
 import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { encodeGraphicFrames, isExactSilentDataFilm, isSpokenStoryboard, prepareSpokenFrames } from '../src/zero/studio/dataFilmFrames.ts';
 import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
@@ -629,15 +630,17 @@ export async function renderTimelineVideo(
     ids?:string[];directions?:Array<NarratorDirection|undefined>;
     visemes?:Array<DialogueVisemeTrack|undefined>;articulation?:Float32Array;
     cues?: (MouthCue | undefined)[];
+    harborCall?:number;
   }>();
   const ensembleVoiceAt = (index:number,frame:number):EnsembleVoice|undefined => {
     const voice=ensembleMouthByScene.get(index);
     if(voice?.timeline&&voice.timing&&voice.ids){const active=castFrameVoice(voice.timeline,voice.timing,voice.frames,frame,fps,voice.ids);
       const shot=dialogueShotAt(shotsByScene.get(index),frame);
-      if (!active) return shot ? {speakerId:'',amplitude:0,shot} : undefined;
+      const harborResponseSec=voice.harborCall===undefined?undefined:(frame-voice.harborCall)/fps;
+      if (!active) return shot || harborResponseSec!==undefined ? {speakerId:'',amplitude:0,shot,harborResponseSec} : undefined;
       const estimate = dialogueVisemeAt(voice.visemes?.[active.turnIndex],
         voice.articulation?.[frame]??active.turnProgress,active.amplitude);
-      return {...active,shot,direction:voice.directions?.[active.turnIndex],
+      return {...active,shot,harborResponseSec,direction:voice.directions?.[active.turnIndex],
         mouthShape:articulateMouth(voice.cues?.[frame],active.amplitude,estimate)};
     }
     return voice?.speakerId?{speakerId:voice.speakerId,amplitude:mouthAtFrame(voice.frames,frame)}:undefined;
@@ -839,6 +842,7 @@ export async function renderTimelineVideo(
                   const cues = roleTrack && eligible ? speechCues(fittedBuffer,voiceTiming,fps,roleTrack,eligible,precise) : undefined;
                   ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames:roleFrames,
                     cues,
+                    harborCall:roleTrack && localAssets ? harborCallFrame(sc,roleTrack,fps) : undefined,
                     directions:sc.speechTurns?.map(turn=>turn.performance??actorDirectionForLine(sc,turn.text)),
                     visemes,articulation:roleTrack&&visemes?dialogueArticulation(visemes,roleFrames,roleTrack.labels,fps):undefined});
                 }
