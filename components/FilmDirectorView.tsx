@@ -30,6 +30,8 @@ import { dialogueDraft, dialogueRole } from '../src/zero/workspace/dialogueDraft
 import { DirectorDraftPanel } from '../src/zero/workspace/DirectorDraftPanel.tsx';
 import { CompactMp4Panel } from '../src/zero/workspace/CompactMp4Panel.tsx';
 import { DialogueCheckPanel } from '../src/zero/workspace/DialogueCheckPanel.tsx';
+import { SeriesCastPanel } from '../src/zero/workspace/SeriesCastPanel.tsx';
+import { availablePiperNames,dialogueNames,seriesRoles } from '../src/zero/memory/seriesRoles.ts';
 import { SeriesPlanPanel } from '../src/zero/workspace/SeriesPlanPanel.tsx';
 import { SERIES_TITLE_LIMIT } from '../src/zero/memory/seriesEpisode.ts';
 import { localPreviewVersion, rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
@@ -504,6 +506,12 @@ export function FilmDirectorView({
   const activePause = pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
   const savedPiper = activeProject?.directorInput?.localCast?.find(role=>role.voice==='thorsten');
   const savedPiperName = savedPiper && characters.find(c=>c.id===savedPiper.speakerId)?.name;
+  const seriesCast = useMemo(()=>seriesRoles(privateVoice && localCast && selectedSeriesId
+      ? (continuityDetail?.series.id===selectedSeriesId ? continuityDetail.series : continuitySeries.find(s=>s.id===selectedSeriesId))
+      : undefined,projects,characters),
+    [privateVoice,localCast,selectedSeriesId,continuityDetail?.series,continuitySeries,projects,characters]);
+  const neuralNames = useMemo(()=>privateVoice && localCast ? availablePiperNames(dialogueNames(idea),seriesCast) : [],
+    [privateVoice,localCast,idea,seriesCast]);
   useEffect(() => {
     resetZeroGpuCheck();
   }, [idea, fullClipMode, sendClipReferences, sendAudioReferences, voiceMode, autoVoice, autoCloudCastConsent,
@@ -2982,14 +2990,18 @@ export function FilmDirectorView({
           </p> : canResumeEpisode && activeProject?.directorVoice && (
             <p className="text-xs text-slate-400">Beim Fortsetzen bleibt die ursprünglich gewählte Sprecher-Einstellung erhalten.</p>
           )}
+          {localCast && privateVoice && selectedSeriesId && <SeriesCastPanel key={selectedSeriesId}
+            cast={seriesCast} available={neuralNames} selected={piperRole} onConfirm={setPiperRole}
+            disabled={!visible || directing || savingRoleTake || savingGeminiVoice || videoShareInProgress}/>}
           {localCast && privateVoice && <label className="block space-y-2 text-sm text-slate-200">
             <span>Neuronale Stimme für eine Figur{savedPiper?' in der neuen Episode':''}</span>
             <select className="zero-field w-full px-3" value={piperRole} disabled={directing}
               onChange={event=>setPiperRole(event.target.value)}>
               <option value="">Nur eSpeak im Browser</option>
-              {[...new Set([...idea.matchAll(/^\s*Dialog\s+\[([^\[\]\n]{1,100})\]:/gimu)].map(m=>m[1].trim()).filter(Boolean)
-                .concat(piperRole ? [piperRole] : []))].map(name=><option key={name} value={name}>Thorsten · {name}</option>)}
+              {piperRole && !neuralNames.includes(piperRole) && <option value={piperRole} disabled>Bitte neu wählen · {piperRole}</option>}
+              {neuralNames.map(name=><option key={name} value={name}>Thorsten · {name}</option>)}
             </select>
+            {piperRole && !neuralNames.includes(piperRole) && <span className="block text-xs text-amber-100">Die Rolle passt nicht mehr zum Dialog oder zur Serienbesetzung. Bitte prüfe die Auswahl für die neue Folge.</span>}
             <span className="block text-xs leading-relaxed text-slate-300">{piperRole
               ? 'Die private Vorschau spricht diese Rolle mit Piper auf der eigenen CPU. Die anderen Stimmen entstehen im Browser. Keine Übertragung an externe KI-Dienste. Bei einem neuen Entwurf die Stimme erneut auswählen.'
               : 'Schreibe Dialogzeilen mit Namen, um eine Rolle auszuwählen. Du kannst einer neuen Figur die deutsche Stimme Thorsten geben.'}</span>
