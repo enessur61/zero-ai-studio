@@ -319,9 +319,10 @@ export function FilmDirectorView({
   const [productionVideoProjectId, setProductionVideoProjectId] = useState('');
   const [historicalExportIdentity, setHistoricalExportIdentity] = useState<ExportProjectIdentity | null>(null);
   const videoShareGateRef = useRef(new VideoShareOperationGate<VideoRenderResult>());
-  const [originalHandoff, setVideoShareInProgress] = useState(false);
+  const [shareLeaseBusy, setVideoShareInProgress] = useState(false);
   const [compactBusy,setCompactBusy]=useState(false);
-  const videoShareInProgress=originalHandoff || compactBusy;
+  const videoShareInProgress=shareLeaseBusy || compactBusy;
+  const originalHandoff=shareLeaseBusy && !compactBusy;
   const [productionExportMessage, setProductionExportMessage] = useState('');
   const [downloadFallbackAvailable, setDownloadFallbackAvailable] = useState(false);
   const productionPreviewRef = useRef<HTMLVideoElement | null>(null);
@@ -3132,7 +3133,7 @@ export function FilmDirectorView({
                 </div>
               )}
               {productionVideo.subtitleSrt && (
-                <SubtitleDownloadButton key={productionVideo.videoUrl} srt={productionVideo.subtitleSrt} projectTitle={activeProject?.title || 'ZERO Film'} />
+                <SubtitleDownloadButton key={'subtitles-'+productionVideo.videoUrl} srt={productionVideo.subtitleSrt} projectTitle={activeProject?.title || 'ZERO Film'} />
               )}
               <button
                 type="button"
@@ -3197,7 +3198,7 @@ export function FilmDirectorView({
               >
                 {originalHandoff ? 'Video wird übergeben…' : 'MP4 speichern / teilen'}
               </button>
-              <CompactMp4Panel key={productionVideo.videoUrl} video={productionVideo} projectId={productionVideoProjectId}
+              <CompactMp4Panel key={'compact-'+productionVideo.videoUrl} video={productionVideo} projectId={productionVideoProjectId}
                 title={activeProject?.title??''} gate={videoShareGateRef.current} disabled={videoShareInProgress}
                 onBusy={setCompactBusy} onStart={()=>productionPreviewRef.current?.pause()}/>
               {downloadFallbackAvailable && productionVideo && productionVideoProjectId === activeProject?.id && (
