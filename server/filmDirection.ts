@@ -107,6 +107,13 @@ export interface ContinuityDirectorContext {
   promptText: string;
 }
 
+// Only compare complete unnumbered scripts in this one series. Punctuation,
+// line breaks between authored beats, case and speaker names are significant.
+function unnumberedBrief(idea:string):string|undefined {
+  return idea.normalize('NFC').split(/\r\n?|\n/u)
+    .map(line=>line.trim().replace(/[ \t]+/gu,' ')).filter(Boolean).join('\n')||undefined;
+}
+
 /** Project links are insertion ordered while numbered series are plot ordered.
  * Apply the projection only to this draft's memory; persisted canon is unchanged. */
 export function planDirectorSeriesEpisode(
@@ -122,7 +129,11 @@ export function planDirectorSeriesEpisode(
     return [{ project, number: readSeriesEpisodeNumber(project.directorInput?.idea ?? '') }];
   });
   const complete = ({ project }: typeof linked[number]) => project.status === 'Schnittbereit' || project.status === 'Exportiert';
-  const duplicate = target && linked.find(({ number }) => number && compareSeriesEpisodes(number, target) === 0)?.project;
+  const reservation = target ?? unnumberedBrief(idea);
+  const duplicate = target
+    ? linked.find(({ number }) => number && compareSeriesEpisodes(number, target) === 0)?.project
+    : reservation ? linked.find(({project,number})=>!number && unnumberedBrief(project.directorInput?.idea??'')===reservation)?.project
+      : undefined;
   if (target) {
     for (const { project, number } of linked) {
       if (number && compareSeriesEpisodes(number, target) >= 0) excludedProjects.add(project.id);
@@ -147,15 +158,15 @@ export function planDirectorSeriesEpisode(
       Boolean(entry.number && compareSeriesEpisodes(entry.number, target) < 0 && complete(entry)))
       .sort((a, b) => compareSeriesEpisodes(b.number, a.number))
     : linked.filter(complete);
-  return { target, duplicate, state: projectedState, history: history.map(({ project }) => project) };
+  return { target, reservation, duplicate, state: projectedState, history: history.map(({ project }) => project) };
 }
 
-/** One numbered episode may be drafted at a time in this server process.
+/** One numbered episode or unnumbered script may be drafted at a time in this process.
  * Persistent state still uses the existing revision check across processes. */
 export function createDirectorEpisodeReservations() {
   const active = new Map<string, symbol>();
-  return (ownerId: string, seriesId: string, { season, episode }: SeriesEpisodeNumber): (() => void) | undefined => {
-    const key = JSON.stringify([ownerId, seriesId, season, episode]);
+  return (ownerId: string, seriesId: string, slot: SeriesEpisodeNumber|string): (() => void) | undefined => {
+    const key = JSON.stringify([ownerId, seriesId, typeof slot==='string'?slot:[slot.season,slot.episode]]);
     if (active.has(key)) return undefined;
     const token = Symbol();
     active.set(key, token);

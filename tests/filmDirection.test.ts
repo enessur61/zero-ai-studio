@@ -36,6 +36,32 @@ console.log('Film direction tests passed: valid AI camera movements are preserve
   assert.equal(buildContinuityDirectorContext(broken, 'series-b')?.conflicts.length, 1);
 }
 console.log('Continuity-aware film direction tests passed: canon context, event/knowledge conflicts, production timeline and append-only scene versions.');
+test('an unnumbered series brief has a local reservation and finds the original without guessing a sequel',()=>{
+  const state=emptyContinuityState();
+  const series={id:'harbor',ownerId:'owner',title:'Hafen',genre:'',logline:'',bible:'',
+    projectIds:['first','foreign','numbered'],createdAt:'',updatedAt:''};
+  state.series.push(series);
+  const idea='Am Hafen.\nDialog [Mara]: Tür auf!';
+  const row=(id:string,text:string,ownerId='owner')=>({id,ownerId,status:'Konzept',scenes:[],directorInput:{idea:text}} as unknown as StudioProject);
+  const rows=[row('first',idea),row('foreign','Andere Geschichte','other'),row('unlinked','Zwischenfall'),
+    row('numbered','Serie: Hafen\nS1E1\nAbschied')];
+  const plan=(text:string)=>planDirectorSeriesEpisode(state,series,rows,'owner',text);
+  const same=plan('  Am   Hafen.\r\n\r\nDialog [Mara]: Tu\u0308r auf!   ');
+  assert.equal(same.duplicate?.id,'first');
+  assert.equal(same.reservation,plan(idea).reservation);
+  assert.ok(same.reservation);
+  for(const other of ['S1E2\n'+idea,idea+'?',idea.replace('\n',' '),'Andere Geschichte','Abschied','Zwischenfall']){
+    assert.equal(plan(other).duplicate,undefined);
+  }
+  const reserve=createDirectorEpisodeReservations();
+  const done=reserve('owner',series.id,same.reservation!)!;
+  assert.equal(reserve('owner',series.id,plan(idea).reservation!),undefined);
+  assert.equal(typeof reserve('other',series.id,same.reservation!),'function');
+  assert.equal(typeof reserve('owner','other',same.reservation!),'function');
+  assert.equal(typeof reserve('owner',series.id,{season:1,episode:2}),'function');
+  done();
+  assert.equal(typeof reserve('owner',series.id,same.reservation!),'function');
+});
 test('season rollover keeps the 101st link, duplicate preflight and prior episode across a round trip', () => {
   const state = emptyContinuityState();
   const series = { id:'long', ownerId:'owner', title:'Hafen', logline:'', genre:'', bible:'',

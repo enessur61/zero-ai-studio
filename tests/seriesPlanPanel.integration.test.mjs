@@ -124,4 +124,23 @@ test('plan editor handles conflicts, preserves unsaved input and loads only the 
   assert.doesNotMatch(document.body.textContent,/Folgenplan · Version 1/);
   assert.equal(writes.length,3);
   assert.deepEqual(outside,[]);
+
+  const {SeriesPlanPanel}=await import('../src/zero/workspace/SeriesPlanPanel.tsx');
+  const stored={id:'project-a',status:'Schnittbereit',directorInput:{idea:'Serie: Küste\nS1E1'}};
+  const opened=[];
+  const show=projects=>act(async()=>root.render(createElement(SeriesPlanPanel,{
+    series:{...series,projectIds:projects.map(p=>p.id)},projects,disabled:false,preview:false,
+    onSave:()=>outside.push('write'),onOpen:()=>outside.push('new brief'),onProject:id=>opened.push(id),
+  })));
+  await show([stored]);
+  assert.deepEqual(opened,[]);
+  await act(async()=>control('Projekt S1 · F1').click());
+  assert.deepEqual(opened,[]);
+  await click('S1 · F1 öffnen');
+  assert.deepEqual(opened,['project-a']);
+  await show([stored,{...stored,id:'project-b'}]);
+  assert.match(document.body.textContent,/mehrfach belegt/i);
+  assert.equal(control('Projekt S1 · F1'),null);
+  assert.equal(button('S1 · F1 öffnen'),undefined);
+  assert.deepEqual(outside,[]);
 });

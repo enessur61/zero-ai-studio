@@ -11,7 +11,7 @@ const button='min-h-[44px] rounded-xl px-3 py-2 text-sm font-medium disabled:opa
 const secondary=button+' border border-white/15 bg-white/5 text-slate-100';
 const primary=button+' bg-blue-600 text-white';
 const numberLabel=(beat:{season:number;episode:number})=>'S'+beat.season+' · F'+beat.episode;
-const statusLabel={planned:'Geplant',started:'Begonnen',occupied:'Nummer belegt',ambiguous:'Mehrfach belegt'};
+const statusLabel={planned:'Geplant',started:'Begonnen',occupied:'Projekt vorhanden',ambiguous:'Mehrfach belegt'};
 const hints=['Was setzt die Geschichte in Gang?','Was zwingt die Figuren, umzudenken?','Wie löst sich der Konflikt auf?'];
 
 interface Props {
@@ -104,6 +104,14 @@ export function SeriesPlanPanel({series,projects,disabled,preview,onSave,onOpen,
             <span>{arcs[b.arc].title} · {ARC_PHASES[b.phase]}</span>
             <p className="line-clamp-2 text-slate-400">{b.text}</p>
           </div>)}
+          {row.projectId && row.status==='occupied' && !confirm && <details key={row.projectId}>
+            <summary aria-label={'Projekt '+numberLabel(row)} className="min-h-[44px] cursor-pointer py-3 text-sky-200">Gespeichertes Projekt</summary>
+            <p className="mb-2 leading-relaxed">Beim Öffnen ersetzt du die aktuelle Eingabe. Gespeicherte Medien bleiben erhalten. Es startet keine Produktion.</p>
+            <button type="button" className={secondary+' w-full'} disabled={blocked}
+              onClick={()=>{setMessage('');setError('');onProject(row.projectId!);}}>
+              {numberLabel(row)} öffnen
+            </button>
+          </details>}
         </li>)}
       </ol>}
       {first?.status==='planned' && (confirm?<div className="space-y-2 rounded-lg bg-black/20 p-2">

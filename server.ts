@@ -3036,8 +3036,8 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     }
     const episode = series ? planDirectorSeriesEpisode(continuityState, series, db.projects, principal.id, idea) : undefined;
     if (episode?.duplicate) return res.status(409).json({ error: 'Diese Episode ist bereits gespeichert. Öffne das vorhandene Projekt zum Fortsetzen.', code: 'DUPLICATE_SERIES_EPISODE', projectId: episode.duplicate.id });
-    if (episode?.target) {
-      releaseEpisode = reserveDirectorEpisode(principal.id, seriesId, episode.target);
+    if (episode?.reservation) {
+      releaseEpisode = reserveDirectorEpisode(principal.id, seriesId, episode.reservation);
       if (!releaseEpisode) return res.status(409).json({ error: 'Diese Episode wird bereits vorbereitet. Kein weiterer Auftrag gestartet.', code: 'SERIES_EPISODE_IN_PROGRESS' });
     }
     const continuityContext = episode ? buildContinuityDirectorContext(episode.state, seriesId, char ? [char.id] : [], visibleCast) : null;
@@ -3368,6 +3368,9 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
 
     res.json({ project: newProject, imageGenerationWarnings, ...(projectCharacters.length && { addedCharacters: projectCharacters }), ...(continuityResult ? { continuity: continuityResult } : {}) });
   } catch (err) {
+    if (err instanceof PersistentStateConflictError) {
+      return res.status(409).json({ error:'Der Projektstand hat sich geändert. Lade die Projekte neu und prüfe vor dem Fortsetzen, ob die Folge bereits gespeichert wurde.', code:'DIRECTOR_REVISION_CHANGED' });
+    }
     res.status(400).json({ error: formatGermanApiError(err) });
   } finally {
     releaseEpisode?.();
