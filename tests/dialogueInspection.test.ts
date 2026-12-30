@@ -61,6 +61,29 @@ test('mouth inspection uses a visible trough in actual pixels and can abstain',(
   assert.equal(readLipPixels(covered),undefined);
 });
 
+test('a shifted frontal close-up follows two lit eyes above the mouth and rejects isolated edge marks',()=>{
+  const image=box(1,1);
+  const pixel=(x:number,y:number,color:number[])=>image.set([...color,255],4*(y*width+x));
+  for(let y=245;y<359;y++)for(let x=219;x<330;x++)pixel(x,y,[188,140,110]);
+  // The actual mouth lies outside the original scan, with a central
+  // horizontal dark mark still visible. One bright edge is insufficient.
+  for(let y=316;y<325;y++)for(let x=252;x<288;x++)pixel(x,y,[56,28,33]);
+  assert.equal(readLipPixels(image)?.shape,'sealed');
+  for(const eye of [243,297]){
+    for(let x=eye-9;x<=eye+9;x++){
+      for(let y=259;y<263;y++)pixel(x,y,[38,33,30]);
+      for(let y=263;y<267;y++)pixel(x,y,[210,184,161]);
+    }
+    if(eye===243)assert.equal(readLipPixels(image)?.shape,'sealed');
+  }
+  const result=readLipPixels(image);
+  assert.equal(result?.shape,'open');
+  assert.equal(result?.x,270);
+  assert.equal(result?.y,320);
+  for(let y=270;y<=290;y++)for(let x=230;x<315;x++)pixel(x,y,[75,82,92]);
+  assert.equal(readLipPixels(image)?.shape,'sealed');
+});
+
 test('one compressed row cannot separate an open mouth from its lower lip',()=>{
   const picture=box(10,.9);
   for(let x=160;x<197;x++){

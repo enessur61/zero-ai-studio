@@ -4,9 +4,61 @@
  * transitions and other framing can legitimately be unreadable. */
 export type LipMeasurement={x:number;y:number;width:number;depth:number;shape:'sealed'|'open'|'unclear';basis?:'luma'};
 export const LIP_WIDTH=360, LIP_HEIGHT=640;
+/** A second origin for the same frontal close-up. Look for two horizontally
+ * aligned, similarly sized pale edges under dark lids. With no unambiguous
+ * pair, preserve the original centre crop. No audio or rig state is read. */
+function eyeLine(rgba:Uint8Array|Uint8ClampedArray){
+  const stride=4*LIP_WIDTH,rows:number[][]=[];
+  for(let y=140;y<285;y++){
+    const row:number[]=[];
+    for(let x=38;x<322;x++){
+      const i=y*stride+4*x,r=rgba[i],g=rgba[i+1],b=rgba[i+2];
+      if(r>=95&&g>r*.79&&b>r*.70&&r>1.01*b&&g>b&&g>65&&g>rgba[i-4*stride+1]*1.6&&rgba[i+3]===255)row.push(x);
+    }
+    rows.push(row);
+  }
+  let best=-1,size=0,sum=0;
+  for(let i=0;i<rows.length;i++){
+    sum+=rows[i].length;
+    if(i>=9)sum-=rows[i-9].length;
+    if(sum>size){size=sum;best=i;}
+  }
+  if(best<8||size<24)return;
+  const band=rows.slice(best-8,best+1),xs=band.flat().sort((a,b)=>a-b);
+  const groups:number[][]=[];
+  for(const x of xs){
+    if(!groups.length||x-groups.at(-1)!.at(-1)!>13)groups.push([]);
+    groups.at(-1)!.push(x);
+  }
+  const pair=groups.filter(g=>g.length>=10&&g.at(-1)!-g[0]>=11&&g.at(-1)!-g[0]<=36);
+  if(pair.length!==2)return;
+  const [a,b]=pair.map(g=>(g[0]+g.at(-1)!)/2);
+  if(b-a<37||b-a>66)return;
+  const y=140+best-4;
+  // Bright windows can also form pairs. Require cheek-coloured samples
+  // under each candidate and a plausible mouth centred below the pair.
+  for(const x of [Math.round(a),Math.round(b)]){
+    let cheeks=0;
+    for(const dy of [12,16,20,24]){
+      const i=(y+dy)*stride+x*4;
+      if(rgba[i+3]===255&&rgba[i]>65&&rgba[i]>rgba[i+1]*1.12&&rgba[i]>rgba[i+2]*1.16&&rgba[i+1]>=36)cheeks++;
+    }
+    if(cheeks<2)return;
+  }
+  return {x:Math.round((a+b)/2),y};
+}
 export function readLipPixels(rgba:Uint8Array|Uint8ClampedArray):LipMeasurement|undefined {
   const w=LIP_WIDTH, stride=w*4;
   if(rgba.length!==stride*LIP_HEIGHT)return;
+  const pair=eyeLine(rgba);
+  if(pair){
+    const lips=readRegion(rgba,stride,pair.x-42,pair.x+42,pair.y+28,pair.y+75);
+    if(lips&&Math.abs(lips.x-pair.x)<=18&&Math.abs(lips.y-pair.y-53)<=15)return lips;
+  }
+  return readRegion(rgba,stride,112,249,230,310);
+}
+
+function readRegion(rgba:Uint8Array|Uint8ClampedArray,stride:number,left:number,right:number,top:number,bottom:number):LipMeasurement|undefined {
   // Look for a horizontal trough between patches of illuminated skin.
   // Relative colour and brightness allow the key light to change.
   const skin=(i:number)=>rgba[i+3]===255 && rgba[i]>=67 && rgba[i]>rgba[i+1]*1.12 &&
@@ -36,19 +88,19 @@ export function readLipPixels(rgba:Uint8Array|Uint8ClampedArray):LipMeasurement|
     return ratio<.57?2:1;
   };
   const columns:Array<{x:number;y:number;depth:number}[]>=[];
-  for(let x=112;x<249;x++){
+  for(let x=left;x<right;x++){
     const hits=[];
-    for(let y=230;y<=310;y++){
+    for(let y=top;y<=bottom;y++){
       const n=point(x,y);
       if(!n)continue;
       let end=y,depth=Number(n===2),last=n,joined=false;
-      while(end<310) {
+      while(end<bottom) {
         const next=point(x,end+1);
         if(!next){
           // H.264 can round the chroma of one dark row towards grey.
           // Bridge it only between two deep, normally qualified rows.
           // Never start a region on it or span a bright line of teeth.
-          if(joined || last!==2 || end+2>310 || point(x,end+1,true)!==2 || point(x,end+2)!==2)break;
+          if(joined || last!==2 || end+2>bottom || point(x,end+1,true)!==2 || point(x,end+2)!==2)break;
           joined=true;
           end+=2;
           depth+=2;
@@ -64,7 +116,7 @@ export function readLipPixels(rgba:Uint8Array|Uint8ClampedArray):LipMeasurement|
     columns.push(hits);
   }
   let best:{x:number;y:number;depth:number}[]=[];
-  for(let y=232;y<309;y++){
+  for(let y=top+2;y<bottom-1;y++){
     let streak:typeof best=[];
     for(const column of columns){
       const closest=column.filter(v=>Math.abs(v.y-y)<=3.5).sort((a,b)=>Math.abs(a.y-y)-Math.abs(b.y-y))[0];
