@@ -23,7 +23,7 @@ test('plan editor handles conflicts, preserves unsaved input and loads only the 
   const {createElement,act}=await import('react');
   const {createRoot}=await import('react-dom/client');
   const {FilmDirectorView}=await import('../components/FilmDirectorView.tsx');
-  const root=createRoot(document.getElementById('root'));
+  let root=createRoot(document.getElementById('root'));
   t.after(async()=>{ await act(async()=>root.unmount());dom.window.close();Object.assign(globalThis,originals); });
   const button=text=>[...document.querySelectorAll('button')].find(item=>item.textContent.trim()===text);
   const control=label=>document.querySelector('[aria-label="'+label+'"]');
@@ -89,6 +89,29 @@ test('plan editor handles conflicts, preserves unsaved input and loads only the 
   const voice=[...document.querySelectorAll('label')].find(l=>l.textContent.includes('Sprecherstimme'))?.querySelector('select');
   assert.equal(voice.value,'local-cast');
   assert.equal(control('Aktive Serie').value,'s');
+  assert.match(document.body.textContent,/Folgenplan · Version 1/);
+  const ownEdit=idea.value+'\nRegen setzt ein.';
+  await fill(idea,ownEdit);
+  await act(async()=>root.unmount());
+  root=createRoot(document.getElementById('root'));
+  await act(async()=>root.render(createElement(FilmDirectorView,{
+    projects:[],characters:[],onProjectCreated:()=>outside.push('project'),onProjectUpdated:()=>outside.push('update'),
+    onOpenVideoStudio(){},visible:true,
+  })));
+  assert.match(document.body.textContent,/Folgenplan · Version 1/);
+  const restored=document.querySelector('form textarea');
+  assert.equal(restored.value,ownEdit);
+  await click('Aus Serie lösen');
+  assert.equal(restored.value,ownEdit);
+  assert.equal(control('Aktive Serie').value,'');
+  await fill(control('Aktive Serie'),'s');
+  assert.doesNotMatch(document.body.textContent,/Folgenplan · Version 1/);
+  await click('Nächste Folge vorbereiten');
+  await click('Als Filmidee übernehmen');
+  assert.match(document.body.textContent,/Folgenplan · Version 1/);
+  await fill(control('Aktive Serie'),'');
+  await fill(control('Aktive Serie'),'s');
+  assert.doesNotMatch(document.body.textContent,/Folgenplan · Version 1/);
   assert.equal(writes.length,3);
   assert.deepEqual(outside,[]);
 });

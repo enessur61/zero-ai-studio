@@ -333,7 +333,12 @@ export function FilmDirectorView({
   const appliedOpenRequest = useRef<typeof openProjectRequest>(null);
   const restoredInitialCheckpoint = useRef(false);
   const [selectedSeriesId, setSelectedSeriesId] = useStudioDraft<string>('film-series', '');
-  const [plannedBrief,setPlannedBrief]=useState<{seriesId:string;revision:number}>();
+  // Keep the optimistic plan version beside the editable text across a reload.
+  // Never look up the latest version on the user's behalf. The server checks it.
+  const [briefLink,setBriefLink]=useStudioDraft<string>('film-series-plan','');
+  const link=/^([1-9]\d{0,15})\n([^\r\n]+)$/u.exec(briefLink);
+  const plannedBrief=link && Number.isSafeInteger(Number(link[1]))
+    ? {seriesId:link[2],revision:Number(link[1])} : undefined;
   const [continuityDetail, setContinuityDetail] = useState<ContinuitySeriesDetail | null>(null);
   const [continuityLoading, setContinuityLoading] = useState(false);
   const [dramaturgyAiLoading, setDramaturgyAiLoading] = useState(false);
@@ -503,7 +508,7 @@ export function FilmDirectorView({
     return () => onWorkspaceReady?.(false);
   }, [onWorkspaceReady]);
   // New chat-to-film ideas still reach a mounted director; never change a running job.
-  useEffect(() => { if (initialIdea && !openProjectRequest && !productionAbortControllerRef.current) { setIdea(initialIdea); setOpenedProjectNotice(''); setPausedProduction(null); } }, [initialIdea, openProjectRequest]);
+  useEffect(() => { if (initialIdea && !openProjectRequest && !productionAbortControllerRef.current) { setBriefLink(''); setIdea(initialIdea); setOpenedProjectNotice(''); setPausedProduction(null); } }, [initialIdea, openProjectRequest]);
   useEffect(() => { if (!visible) productionPreviewRef.current?.pause(); }, [visible]);
   useEffect(() => {
     if (!onTaskChange) return;
@@ -571,7 +576,7 @@ export function FilmDirectorView({
     setWorkspaceRun(false);
     setWorkspaceProjectId('');
     dispatchFilmProgress({ type: 'reset' });
-    setPlannedBrief(undefined);
+    setBriefLink('');
     const form = restoreDirectorProjectForm(project);
     activeProjectIdRef.current = project.id;
     setActiveProjectId(project.id);
@@ -745,6 +750,7 @@ export function FilmDirectorView({
       setPilotFilm(undefined);
       setNewSeriesTitle('');
       if (previousProject === activeProjectIdRef.current && !productionAbortControllerRef.current) {
+        setBriefLink('');
         setSelectedSeriesId(current => current === selectedSeriesId ? series.id : current);
       }
       setContinuityNotice(pilotFilm ? 'Serie mit Pilotfilm angelegt.' : 'Serie angelegt. Ergänze jetzt die Serienbibel.');
@@ -897,7 +903,7 @@ export function FilmDirectorView({
   };
   function openManualDraft(draft:DirectorDraftInput):boolean {
     if (productionAbortControllerRef.current || savingRoleTakeRef.current || savingGeminiVoice || videoShareInProgress) return false;
-    setPlannedBrief(undefined);
+    setBriefLink('');
     const form = safeDraftForm(draft,characters.map(c=>c.id),continuitySeries.map(s=>s.id));
     setIdea(form.idea);
     setGenre(form.genre);
@@ -1653,6 +1659,9 @@ export function FilmDirectorView({
           draftVersion = draft.project.version;
           resumableProjectId = draft.project.id;
           if (isCurrentProduction()) {
+            if (!workspace && plannedBrief && selectedSeriesId===plannedBrief.seriesId) {
+              setBriefLink(current=>current===briefLink?'':current);
+            }
             rememberFilmProject(draft.project.id);
             if (workspace) setWorkspaceProjectId(draft.project.id);
             setProductionProgress({ percent: 10, label: `${draft.project.scenes.length} Szenen geplant · Episode gespeichert`, stage: 'script' });
@@ -2630,6 +2639,19 @@ export function FilmDirectorView({
               onChange={(e) => setIdea(e.target.value)}
               className="zero-field w-full p-3"
             />
+            {plannedBrief && plannedBrief.seriesId===selectedSeriesId && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-sky-400/[0.07] px-3 py-2 text-xs text-sky-100">
+                <div className="min-w-0 flex-1 basis-36">
+                  <strong>Folgenplan · Version {plannedBrief.revision}</strong>
+                  <p className="mt-1 text-slate-300">Beim Lösen bleibt dein Text erhalten.</p>
+                </div>
+                <button type="button" disabled={directing || creatingSeries || videoShareInProgress}
+                  onClick={()=>{setBriefLink('');setSelectedSeriesId('');setPendingSeriesProjectId('');}}
+                  className="min-h-[44px] rounded-lg border border-sky-300/30 px-3 font-semibold disabled:opacity-50">
+                  Aus Serie lösen
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-[minmax(0,1fr)_7rem] items-end gap-x-3 gap-y-1.5">
@@ -2691,7 +2713,7 @@ export function FilmDirectorView({
             <summary className="min-h-[44px] cursor-pointer py-3 text-sm font-medium text-slate-200">Serien &amp; Kontinuität {selectedSeriesId ? "· aktiv" : "· optional"}</summary>
             <div className="space-y-3">
             <label className="text-xs text-slate-300 block mb-1.5">Continuity Engine · Serienkontext</label>
-            <select aria-label="Aktive Serie" disabled={creatingSeries} value={selectedSeriesId} onChange={(event) => { setPendingSeriesProjectId(''); setSelectedSeriesId(event.target.value); }} className="w-full min-h-[42px] bg-[#11151E] border border-white/[0.1] rounded-lg px-3 text-xs text-white">
+            <select aria-label="Aktive Serie" disabled={creatingSeries} value={selectedSeriesId} onChange={(event) => { setPendingSeriesProjectId(''); setBriefLink(''); setSelectedSeriesId(event.target.value); }} className="w-full min-h-[42px] bg-[#11151E] border border-white/[0.1] rounded-lg px-3 text-xs text-white">
               <option value="">Ohne Serienbindung produzieren</option>
               {continuitySeries.map((series) => <option key={series.id} value={series.id}>{series.title}</option>)}
             </select>
@@ -2727,7 +2749,7 @@ export function FilmDirectorView({
                   const cast=/^(?:Besetzung\s*:|Dialog\s*\[)/imu.test(idea);
                   if(!openManualDraft({idea,seriesId:selectedSeriesId,characterId:'',genre:continuityDetail.series.genre||genre,
                     durationSec:targetDurationSec,narration:cast?'local-cast':'local'}))return false;
-                  setPlannedBrief({seriesId:selectedSeriesId,revision});
+                  setBriefLink(revision+'\n'+selectedSeriesId);
                   document.getElementById(fieldId+'-idea')?.scrollIntoView?.({block:'center'});
                   return true;
                 }}/>
@@ -2863,6 +2885,8 @@ export function FilmDirectorView({
           <div className="space-y-2 rounded-xl border border-emerald-400/20 p-3">
             <p className="text-xs text-slate-300">ZERO Datenfilm: echte Kartenrouten und Diagramme aus deinen Koordinaten und Zahlen. Lokal animiert, ohne Text-, Bild- oder Video-KI. Optional je Grafik eine Erzählerzeile; die vorhandene Stimmauswahl gilt.</p>
             <button type="button" disabled={directing || Boolean(activePause)} onClick={() => {
+              if (plannedBrief?.seriesId===selectedSeriesId) setSelectedSeriesId('');
+              setBriefLink('');
               setIdea(DATA_FILM_EXAMPLE);
               setTargetDurationSec(20);
               setFullClipMode(false); setOfflineOnly(true); setGenerateImages(false);
