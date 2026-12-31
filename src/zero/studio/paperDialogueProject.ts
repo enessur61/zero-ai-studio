@@ -58,10 +58,11 @@ export async function saveDialogue(s:Script,signal:AbortSignal){
   }
   return makePackage('Dialog',doc,[...entries.values()],headerLimit,signal);
 }
-export async function loadDialogue(file:File,signal:AbortSignal):Promise<Script>{
+export async function loadDialogue(file:File,signal:AbortSignal,requiredId?:string):Promise<Script>{
   signal.throwIfAborted();
   const data=await openPackage([file],headerLimit,MAX_VIDEO_EXPORT_BYTES,signal,true);
   if(!data||data.manifest?.version!==version)throw Error('Wähle ein Dialogbuch aus „Dialog sichern“. Ein Schnittprojekt öffnest du im Schnitt.');
+  if(requiredId!==undefined&&data.id!==requiredId)throw Error(invalidDialogue);
   const {manifest:doc,raw,media}=data;
   if(!Array.isArray(doc.lines)||!doc.lines.length||doc.lines.length>MAX_VIDEO_SCENES||
     !Array.isArray(doc.cast)||doc.cast.length!==2)throw Error(invalidDialogue);

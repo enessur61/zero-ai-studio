@@ -16,6 +16,8 @@ import {memoLines,pauses,planMemo,type MemoPart,type Selection,type Separation} 
 import {rate} from '../studio/celCutAudio.ts';
 import {VoicePreview} from './VoicePreview.tsx';
 import {DialogueMonitor} from './DialogueMonitor.tsx';
+import {DialogueSeries} from './DialogueSeries.tsx';
+import {loadSeries,orderedEpisodes,saveSeries,type Collection} from '../studio/paperSeries.ts';
 
 declare const __ZERO_DIALOGUE_EPISODE__:ExampleFile|null;
 const episode=typeof __ZERO_DIALOGUE_EPISODE__==='undefined'?null:__ZERO_DIALOGUE_EPISODE__;
@@ -90,6 +92,7 @@ function EpisodeTitle({book,disabled,change}:{book:Script;disabled:boolean;chang
   const [title,name]=useState(book.credits?.title??'');
   const [series,group]=useState(book.credits?.series??'');
   const [episode,number]=useState(String(book.credits?.episode??1));
+  const [season,chooseSeason]=useState(String(book.credits?.season??1));
   const field='mt-1 block min-h-11 w-full rounded-lg bg-slate-800 px-3 text-base text-white';
   return <details className="rounded-xl border border-white/10 px-3">
     <summary className="min-h-11 cursor-pointer py-3 font-semibold text-white">{book.credits?book.credits.title:'Titel und Serie'}</summary>
@@ -100,12 +103,18 @@ function EpisodeTitle({book,disabled,change}:{book:Script;disabled:boolean;chang
       <label className={'block '+text}>Serie (optional)
         <input type="text" disabled={disabled} className={field} maxLength={36} value={series} onChange={e=>group(e.target.value)}/>
       </label>
-      {series.trim()&&<label className={'block '+text}>Folgennummer
+      {series.trim()&&<div className="grid min-w-0 grid-cols-2 gap-2">
+        <label className={'block '+text}>Staffelnummer
+          <input type="number" disabled={disabled} className={field} inputMode="numeric" min={1} max={9999} value={season} onChange={e=>chooseSeason(e.target.value)}/>
+        </label>
+        <label className={'block '+text}>Folgennummer
         <input type="number" disabled={disabled} className={field} inputMode="numeric" min={1} max={9999} value={episode} onChange={e=>number(e.target.value)}/>
-      </label>}
+        </label>
+      </div>}
       <p className={text}>Der Titel erscheint am Anfang. Die letzte Einstellung blendet nach dem Satz aus.</p>
       <button type="button" className={button+' w-full'} disabled={disabled||!title.trim()} onClick={()=>change({...book,
-        credits:{title:title.trim(),series:series.trim(),episode:series.trim()?Number(episode):1}})}>Titel übernehmen</button>
+        credits:{title:title.trim(),series:series.trim(),episode:series.trim()?Number(episode):1,
+          ...(series.trim()&&(Number(season)!==1||book.credits?.season)?{season:Number(season)}:{})}})}>Titel übernehmen</button>
       {book.credits&&<button type="button" className={button+' w-full'} disabled={disabled} onClick={()=>change({...book,credits:undefined})}>Titel entfernen</button>}
     </div>
   </details>;
@@ -113,6 +122,8 @@ function EpisodeTitle({book,disabled,change}:{book:Script;disabled:boolean;chang
 
 export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpeech,deviceResume=false}:Props){
   const [book,setBook]=useState(()=>scriptFromText(exampleText));
+  const [others,setOthers]=useState<Script[]>([]);
+  const [collectionFile,setCollectionFile]=useState<Awaited<ReturnType<typeof saveSeries>>>();
   const [raw,setRaw]=useState(exampleText);
   const [index,selectLine]=useState(0);
   const [open,expand]=useState(false);
@@ -122,7 +133,7 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
   const [playing,play]=useState(false);
   const [backup,setBackup]=useState<Awaited<ReturnType<typeof saveDialogue>>>();
   const [film,setFilm]=useState<Film>();
-  const [pending,setPending]=useState<{book:Script;question:string;parts?:MemoPart[]}>();
+  const [pending,setPending]=useState<{book:Script;question:string;parts?:MemoPart[];others?:Script[]}>();
   const [ready,setReady]=useState(0);
   const [pristine,setPristine]=useState(true);
   const cache=useRef<DialogueCache>(new Map());
@@ -157,9 +168,11 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
     demoLoaded.current=true;
     if(hasDialogueExample)load();
   },[open,disabled,pristine,dirty]);
-  function update(next:Script,i=index,original=false){
+  function update(next:Script,i=index,original=false,rest=others){
     try{
+      if(rest.length)orderedEpisodes({book:next,others:rest});
       const checked=trimDialogueCache(next,cache.current);
+      setOthers(rest);setCollectionFile(undefined);
       setReady(checked.ready);
       setBook(next);setRaw(lineText(next));selectLine(i);setPristine(original);
       setPending(undefined);setBackup(undefined);setFilm(undefined);info('');warn('');onCut(undefined);
@@ -209,9 +222,31 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
       const source=file==='episode'?await readExample(episode!,signal):file;
       const next=source?await loadDialogue(source,signal):await openDialogueExample(signal);
       signal.throwIfAborted();
-      if(!pristine||dirty)setPending({book:next,question:'Das geöffnete Dialogbuch ersetzen? Sichere deine bisherige Fassung vorher in „Dateien“.'});
-      else update(next,0,!file);
+      openCollection({book:next,others:[]},!file);
     });
+  }
+  function openCollection(next:Collection,example=false){
+    if(!pristine||dirty||others.length){
+      const what=others.length?'Die offene Mappe mit '+(others.length+1)+' Folgen':'Das geöffnete Dialogbuch';
+      setPending({...next,question:what+' ersetzen? Sichere deine bisherige Fassung vorher in „Dateien“.'});
+    }else update(next.book,0,example,next.others);
+  }
+  function saveCollection(){
+    void run('Serienmappe vorbereiten',async(signal,progress)=>{
+      const result=await saveSeries({book,others},signal,progress);
+      signal.throwIfAborted();setCollectionFile(result);
+    });
+  }
+  function readCollection(file:File){
+    void run('Serienmappe öffnen',async(signal,progress)=>{
+      const next=await loadSeries(file,signal,progress);
+      signal.throwIfAborted();openCollection(next);
+    });
+  }
+  function switchEpisode(next:Collection){
+    const changed=update(next.book,0,false,next.others);
+    if(changed)requestAnimationFrame(()=>panel.current?.scrollIntoView({block:'start'}));
+    return changed;
   }
   function memo(file:File,selection:Selection,separation:Separation){
     void run('Sprachmemo prüfen',async(signal,progress)=>{
@@ -253,6 +288,7 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
   }
   const shoot=useDialogueShoot({enabled:deviceResume,open,book,disabled:editing,pristine,run,
     accept:({book:next,cache:restored})=>{
+      if(others.length)orderedEpisodes({book:next,others});
       const checked=trimDialogueCache(next,restored);
       const first=checked.keys.findIndex(key=>!restored.has(key));
       cache.current=restored;
@@ -314,11 +350,19 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
         {pending.parts&&<MemoReview book={pending.book} parts={pending.parts}/>}
         <div className="grid grid-cols-2 gap-2">
           <button type="button" className={button} disabled={locked} onClick={()=>setPending(undefined)}>Abbrechen</button>
-          <button type="button" className={button} disabled={locked} onClick={()=>update(pending.book,pending.parts?.[0]?.index??0)}>Übernehmen</button>
+          <button type="button" className={button} disabled={locked} onClick={()=>update(pending.book,pending.parts?.[0]?.index??0,false,pending.others??others)}>Übernehmen</button>
         </div>
       </div>}
       {issue&&<p ref={problem} role="alert" className="rounded-lg bg-amber-900/20 p-3 text-xs leading-5 text-amber-100">{issue}</p>}
       {notice&&<p role="status" className={text}>{notice}</p>}
+      <DialogueSeries key={book.credits?.series??''} collection={{book,others}} disabled={editing} switchTo={switchEpisode} files={<>
+        {book.credits?.series&&(collectionFile?<button type="button" className={button} disabled={editing}
+          onClick={()=>download(collectionFile.blob,collectionFile.name)}>Mappe laden · {amount(collectionFile.blob.size/1e6)} MB</button>:
+          <button type="button" className={button} disabled={editing} onClick={saveCollection}>Serie sichern</button>)}
+        <FileButton label="Serienmappe öffnen" disabled={editing} choose={readCollection}/>
+      </>}>
+        <EpisodeTitle key={JSON.stringify(book.credits)} book={book} disabled={editing} change={update}/>
+      </DialogueSeries>
       {!dirty&&!pending&&<>
         <MemoInput book={book} disabled={editing} read={memo}/>
         {hasRehearsalVoice&&plan.recordings<book.lines.length&&<div className="space-y-2 rounded-xl border border-sky-300/20 bg-sky-400/5 p-3">
@@ -376,7 +420,6 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
             </div>
           </div>)}
         </details>
-        <EpisodeTitle key={JSON.stringify(book.credits)} book={book} disabled={editing} change={update}/>
         <div className="space-y-1">
           <label className={'block '+text}>Laufzeit des Dialogs
             <select className={select} aria-label="Laufzeit des Dialogs" value={book.target??0} disabled={editing}

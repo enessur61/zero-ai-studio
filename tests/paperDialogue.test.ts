@@ -5,6 +5,7 @@ import {adjustTrack,directScript,dialoguePictureKey,exampleText,lead,lineFrames,
 import {loadDialogue,saveDialogue} from '../src/zero/studio/paperDialogueProject.ts';
 import {renderDialogue,trimDialogueCache,type DialogueCache} from '../src/zero/studio/paperDialogueMovie.ts';
 import {framing,performance as pose,speakingMouth} from '../src/zero/studio/paper/conversation.mjs';
+import {castChanges,continueSeries,loadSeries,matchCast,orderedEpisodes,openEpisode,saveSeries} from '../src/zero/studio/paperSeries.ts';
 import {makePackage} from '../src/zero/studio/celPackage.ts';
 import {makeDrawnShot} from '../src/zero/studio/celMovie.ts';
 import {checkLines,clipVoices,dialogueSrt,placeLine} from '../src/zero/studio/celLines.ts';
@@ -408,6 +409,79 @@ test('one continuous stereo memo splits in the room tone without losing any samp
   await assert.rejects(planMemo(book,new File([],'empty.wav'),'first',700,AbortSignal.abort(),()=>{}),{name:'AbortError'});
   await assert.rejects(planMemo(book,new File([],'empty.wav'),'second',700,signal,()=>{}),/zwei Zeilen/);
   assert.equal(book.lines.some(l=>l.track),false);
+});
+
+test('a continuation keeps appearance and voice settings while a fresh script starts without old takes or timing',()=>{
+  const first=voiced();
+  first.credits={title:'Die zweite Seite',series:'Nachtpost',episode:7};
+  first.cast[0].voice='m1';first.cast[1].hair='silver';
+  first.lines[0].track=adjustTrack(first.lines[0].track!,1,'round');
+  first.rain=true;first.target=15;
+  const start={book:first,others:[]};
+  const text='Ida: Wie lange denn?\nJaro: Bitte, lass das Licht noch an.';
+  const series=continueSeries(start,'Die Lampe',text,false);
+  const two=series.book;
+  assert.deepEqual(two.credits,{title:'Die Lampe',series:'Nachtpost',season:1,episode:8});
+  assert.equal(two.rain,true);assert.equal(two.target,undefined);
+  assert.deepEqual(two.cast,first.cast);assert.notEqual(two.cast[0],first.cast[0]);
+  assert.deepEqual(two.lines.map(l=>l.actor),[1,0]);
+  assert.equal(directScript(two).recordings,0);
+  assert.equal(directScript(first).recordings,3);
+  assert.equal(first.lines[0].track?.tweaks?.[0].pose,'round');
+  assert.equal(series.others[0],first);
+  assert.deepEqual(castChanges(first,two),{matched:true,changes:[]});
+  two.cast[0].coat='amber';two.cast[1].voice='f2';
+  two.lines[0].track=track(12000);
+  assert.deepEqual(castChanges(first,two).changes,['Jaro · Kleidung','Ida · Probestimme']);
+  const matched=matchCast(first,two);
+  assert.deepEqual(matched.cast,first.cast);assert.equal(matched.lines[0].track,two.lines[0].track);
+  assert.deepEqual(openEpisode(series,first),{book:first,others:[two]});
+  assert.throws(()=>openEpisode(series,matched));
+  assert.throws(()=>continueSeries(series,'Die Flut','Kora: Da ist sie.',false),/Namen/);
+  const foreign=scriptFromText('Kira: Gut.');
+  assert.throws(()=>matchCast(foreign,first));
+  assert.throws(()=>orderedEpisodes({book:first,others:[matched,two]}),/bereits/);
+  assert.throws(()=>orderedEpisodes({book:first,others:[{...two,credits:{...two.credits!,series:'Anders'}}]}),/Serientitel/);
+  const three=continueSeries(openEpisode(series,first),'Ankunft','Jaro: Du bist zurück.',true);
+  assert.deepEqual(three.book.credits,{title:'Ankunft',series:'Nachtpost',season:2,episode:1});
+  assert.deepEqual(orderedEpisodes(three).map(s=>[s.season,s.episode]),[[1,7],[1,8],[2,1]]);
+  assert.throws(()=>continueSeries({...start,book:{...first,credits:{...first.credits!,episode:9999}}},'Noch eine',text,false));
+  assert.throws(()=>directScript({...two,credits:{...two.credits!,season:0}}));
+});
+
+test('native series projects verify every book, reject reordering and restore the active episode without mutating its neighbours',async()=>{
+  const a=scriptFromText('Jaro: Hallo.\nIda: Ja?');
+  a.credits={series:'Post',episode:4,title:'Erste Begegnung'};
+  const two=continueSeries({book:a,others:[]},'Anders','Ida: Hallo.',false);
+  const three=continueSeries(two,'Wieder hier','Jaro: Endlich.',true);
+  const active=openEpisode(three,two.book);
+  const file=async(blob:Blob)=>new File([blob],'Serie.zero');
+  const batch=await saveSeries(active,signal);
+  const value=await loadSeries(await file(batch.blob),signal);
+  assert.deepEqual(value.book.credits,two.book.credits);
+  assert.deepEqual(value.others.map(b=>b.credits),[a.credits,three.book.credits]);
+  assert.deepEqual(await (await saveSeries(value,signal)).blob.arrayBuffer(),await batch.blob.arrayBuffer());
+  const original=await saveDialogue(a,signal);
+  assert.deepEqual(await (await saveDialogue(value.others[0],signal)).blob.arrayBuffer(),await original.blob.arrayBuffer());
+  await assert.rejects(loadSeries(await file(original.blob),signal));
+  await assert.rejects(loadDialogue(await file(batch.blob),signal));
+  const b=await saveDialogue(two.book,signal);
+  const ea={id:original.id,size:original.blob.size},eb={id:b.id,size:b.blob.size};
+  const bad=async(entries:unknown[],files:Blob[],active=0,more={})=>{
+    const f=await makePackage('Serie',{version:'ZERO-Serie-1',active,entries,...more},files,65536,signal);
+    await assert.rejects(loadSeries(await file(f.blob),signal));
+  };
+  await bad([eb,ea],[b.blob,original.blob]);
+  await bad([ea,ea],[original.blob,original.blob]);
+  await bad([ea,eb],[b.blob,original.blob]);
+  await bad([ea],[original.blob],-1);
+  await bad([ea],[original.blob],0,{url:'unexpected'});
+  await bad([ea],[original.blob,new Blob(['X'])]);
+  const broken=new Uint8Array(await batch.blob.arrayBuffer());broken[broken.length-1]^=1;
+  await assert.rejects(loadSeries(new File([broken],'bad.zero'),signal));
+  const stop=new AbortController();
+  await assert.rejects(saveSeries(active,stop.signal,()=>stop.abort()),{name:'AbortError'});
+  await assert.rejects(loadSeries(await file(batch.blob),AbortSignal.abort()),{name:'AbortError'});
 });
 
 test('the eye close-up follows either actor and detaches the drop on the blink without changing shot or voice times',async()=>{

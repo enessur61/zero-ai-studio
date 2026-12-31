@@ -9,7 +9,7 @@ const prefixSize=magic.length+64+4;
 const invalid='Die ZERO-Projektdatei ist unvollständig oder beschädigt.';
 export type CelPackage={id:string;name:string;blob:Blob};
 
-export async function makePackage(label:'Schnitt'|'Zeichnungen'|'Dialog',manifest:object,media:readonly Blob[],
+export async function makePackage(label:'Schnitt'|'Zeichnungen'|'Dialog'|'Serie',manifest:object,media:readonly Blob[],
   maxHeader:number,signal:AbortSignal):Promise<CelPackage>{
   signal.throwIfAborted();
   const header=new Blob([JSON.stringify(manifest)]);

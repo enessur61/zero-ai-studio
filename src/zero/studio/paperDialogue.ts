@@ -20,7 +20,7 @@ export const invalidDialogue='Das Dialogbuch ist unvollständig oder ungültig.'
 export type Actor={name:string;voice?:Draft;look:keyof typeof portraits;coat:keyof typeof coats;hair:keyof typeof hairColours};
 export type Track={file:File;clock?:Uint8Array;tweaks?:readonly Tweak[];draft?:{voice:Draft;mood:keyof typeof expressions};digest:string;samples:number;mouth:ReturnType<typeof mouthGuide>};
 export type Line={actor:0|1;text:string;camera:keyof typeof framings;mood:keyof typeof moods;pause:keyof typeof breaks;track?:Track};
-export type Credits={title:string;series:string;episode:number};
+export type Credits={title:string;series:string;episode:number;season?:number};
 export type Script={credits?:Credits;target?:keyof typeof lengths;rain?:boolean;cast:[Actor,Actor];lines:Line[];light:keyof typeof lights;hd:boolean;captions:boolean;sound:boolean};
 export const exampleText='Jaro: Bitte, lass das Licht noch an.\nIda: Wie lange denn?\nJaro: Eine Minute. Ich hab es gleich.';
 const initial:[Actor,Actor]=[
@@ -130,7 +130,8 @@ export type Shot={
 export function readCredits(c:Credits):Credits{
   if(!c||!readableLine(c.title,48)||c.series!==''&&!readableLine(c.series,36)||
     !Number.isInteger(c.episode)||c.episode<1||c.episode>9999)throw Error('Titel und Folgennummer von 1 bis 9999 prüfen.');
-  return {title:c.title,series:c.series,episode:c.episode};
+  if(c.season!==undefined&&(!c.series||!Number.isInteger(c.season)||c.season<1||c.season>9999))throw Error('Prüfe die Staffelnummer von 1 bis 9999.');
+  return {title:c.title,series:c.series,episode:c.episode,...(c.season!==undefined?{season:c.season}:{})};
 }
 export function timingOptions(s:Script){
   if(s.target!==undefined&&(!Number.isInteger(s.target)||!Object.hasOwn(lengths,s.target))||

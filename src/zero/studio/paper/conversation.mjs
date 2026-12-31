@@ -166,7 +166,7 @@ function titles(p,book,shot,f){
      const width=credit.series?Math.min(467,254+.9*credit.series.length*11):178;
      line('M1 154h'+width*sm(0,.34,t),'#ffd38d',3);
      g.fillStyle='#ffdb9c';g.font='600 32px system-ui, sans-serif';
-     g.fillText(credit.series?credit.series.toUpperCase()+'   /   '+String(credit.episode).padStart(2,'0'):'ZERO',0,129,978);
+     g.fillText(credit.series?credit.series.toUpperCase()+'   /   '+(credit.season?'S'+String(credit.season).padStart(2,'0')+' E':'')+String(credit.episode).padStart(2,'0'):'ZERO',0,129,978);
      g.font='600 95px serif';g.fillStyle='#fff9e6';g.shadowColor='#080319a6';g.shadowBlur=14;
      g.fillText(credit.title,-3,254-9*a,1234);
    });
