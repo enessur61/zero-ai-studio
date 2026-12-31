@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Cloud, FileText, RefreshCw, Trash2 } from 'lucide-react';
 import { apiRequest, ApiRequestError } from '../../../lib/api.ts';
+import { isVideoByteCount } from '../../../lib/videoValidation.ts';
 import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
 import {
   isDirectorDraftBook, isDirectorDraftInput, isExampleContinuation, MAX_DIRECTOR_DRAFTS, sameDirectorDraft,
@@ -16,8 +17,7 @@ const dateFormat = new Intl.DateTimeFormat('de-DE',{day:'2-digit',month:'2-digit
 function confirmedReply(value:DraftReply):boolean {
   return !!value && typeof value.location === 'string' && Object.hasOwn(locationNames,value.location) &&
     isDirectorDraftBook(value.book) && (value.neonExample === undefined || isDirectorDraftInput(value.neonExample)) &&
-    (value.exampleVideoBytes === undefined || (Number.isSafeInteger(value.exampleVideoBytes) &&
-      value.exampleVideoBytes > 0 && value.exampleVideoBytes < 20_000_000 && !!value.neonExample)) &&
+    (value.exampleVideoBytes === undefined || (isVideoByteCount(value.exampleVideoBytes) && !!value.neonExample)) &&
     (value.continuation===undefined || (value.location==='test' && !!value.exampleVideoBytes && isExampleContinuation(value.continuation)));
 }
 

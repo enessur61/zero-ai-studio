@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Layers3, X } from 'lucide-react';
 import { shareOrDownloadVideo, triggerBrowserDownload } from '../../../lib/videoExport.ts';
 import { checkLayers, distributeExposures, exposurePlan, fps, frameLimit, openDrawing, paintLayer, type Sheet } from '../studio/celAnimation.ts';
 import { makeCelMovie } from '../studio/celMovie.ts';
-import { celArchivePart,planCelArchive,readCelArchive,type CelArchive } from '../studio/celProject.ts';
+import { planCelArchive,readCelArchive } from '../studio/celProject.ts';
 import { AnimeScenePanel } from './AnimeScenePanel.tsx';
 import { CelCutPanel, type AnimeClip } from './CelCutPanel.tsx';
 import { CelVideoPlayer } from './CelVideoPlayer.tsx';
@@ -101,7 +101,13 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
     target.open=true;
     target.scrollIntoView({block:'start'});
   }
-  const [backup,setBackup]=useState<{archive:CelArchive;index:number;file:Awaited<ReturnType<typeof celArchivePart>>}>();
+  useEffect(()=>{
+    const open=()=>{if(window.location.hash==='#abend-und-nacht')reveal(cutTarget.current);};
+    open();
+    window.addEventListener('hashchange',open);
+    return ()=>window.removeEventListener('hashchange',open);
+  },[]);
+  const [backup,setBackup]=useState<Awaited<ReturnType<typeof planCelArchive>>>();
   const [notice,setNotice]=useState('');
   const [clear,setClear]=useState(false);
   const active=useRef<AbortController|null>(null);
@@ -149,12 +155,12 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
     }catch(e){if(!token.signal.aborted)setIssue(describe(e));}
     finally{if(active.current===token)active.current=null;setActivity(undefined);}
   }
-  async function project(files?:File[]|DrawingSample,index=0){
+  async function project(files?:File[]|DrawingSample){
     if(active.current||disabled||cutBusy)return;
     const token=new AbortController();
     active.current=token;
     setIssue('');setNotice('');
-    setActivity({label:typeof files==='string'?'Zeichnungen laden':files?'Projektteile prüfen':'Projektdatei vorbereiten',value:0});
+    setActivity({label:typeof files==='string'?'Zeichnungen laden':files?'Zeichenprojekt prüfen':'Projektdatei vorbereiten',value:0});
     try{
       if(files){
         if(n||background)throw Error('Bitte die aktuelle Auswahl zuerst sichern und leeren.');
@@ -171,10 +177,9 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
         setSheet(restored);setIndex(0);setOnion(false);setClear(false);
         setNotice('Zeichenprojekt mit '+restored.drawings.length+' Zeichnungen geöffnet.');
       }else{
-        const archive=backup?.archive??await planCelArchive(sheet,token.signal);
-        const file=await celArchivePart(archive,index,token.signal);
+        const project=await planCelArchive(sheet,token.signal);
         token.signal.throwIfAborted();
-        setBackup({archive,index,file});
+        setBackup(project);
       }
     }catch(e){if(!token.signal.aborted)setIssue(describe(e));}
     finally{if(active.current===token){active.current=null;setActivity(undefined);}}
@@ -243,7 +248,7 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
       </div>
       {!n&&!background&&<label className={control+' relative flex items-center justify-center focus-within:ring-2 focus-within:ring-white'}>
         Zeichenprojekt öffnen
-        <input type="file" accept=".json,application/json" multiple disabled={locked} className="absolute inset-0 w-full cursor-pointer opacity-0"
+        <input type="file" multiple disabled={locked} className="absolute inset-0 w-full cursor-pointer opacity-0"
           onChange={e=>{const files=Array.from(e.target.files??[]);e.target.value='';if(files.length)void project(files);}}/>
       </label>}
       {background&&<div className="flex min-w-0 items-center justify-between gap-2 text-xs">
@@ -306,18 +311,14 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
       {issue&&<p role="alert" className="text-xs text-amber-100">{issue}</p>}
       {movie&&<Result result={movie}/>}
       {n>=2&&!activity&&<div className="space-y-2 border-t border-white/10 pt-3">
-        <p className="text-xs leading-5 text-slate-300">Zum Weiterzeichnen alle Projektteile in „Dateien“ sichern. Sie enthalten die Originalbilder und das Timing. Wähle später unter „Zeichenprojekt öffnen“ alle Teile gemeinsam aus.</p>
+        <p className="text-xs leading-5 text-slate-300">Sichere die Originalbilder und das Timing als eine .zero-Datei. Ältere JSON-Projekte öffnest du wie bisher mit allen Teilen zusammen.</p>
         {!backup?<button type="button" disabled={locked} className={control+' w-full'} onClick={()=>void project()}>Zeichenprojekt vorbereiten</button>:<>
           <button type="button" className={control+' w-full'} disabled={locked} onClick={()=>{
             try{
-              const status=triggerBrowserDownload(backup.file.blob,backup.file.name);
-              setNotice('Teil '+(backup.index+1)+(status==='opened'?' im neuen Tab geöffnet.':' zum Download angefordert.'));
+              const status=triggerBrowserDownload(backup.blob,backup.name);
+              setNotice(status==='opened'?'Zeichenprojekt im neuen Tab geöffnet.':'Download des Zeichenprojekts angefordert.');
             }catch{setIssue('Bitte den Download erneut versuchen.');}
-          }}>Projektteil {backup.index+1} von {backup.archive.parts.length} laden · {number(backup.file.blob.size/1e6)} MB</button>
-          {backup.archive.parts.length>1&&<div className="grid grid-cols-2 gap-1">
-            <button type="button" className={control} disabled={locked||backup.index===0} onClick={()=>void project(undefined,backup.index-1)}>Voriger Teil</button>
-            <button type="button" className={control} disabled={locked||backup.index+1>=backup.archive.parts.length} onClick={()=>void project(undefined,backup.index+1)}>Nächster Teil</button>
-          </div>}
+          }}>Zeichenprojekt laden · {number(backup.blob.size/1e6)} MB</button>
         </>}
       </div>}
       {notice&&<p role="status" className="text-xs text-slate-300">{notice}</p>}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isVideoByteCount } from '../../../lib/videoValidation.ts';
 import { dialogueEdition, dialogueTitle } from './dialogueDraft.ts';
 
 type Props={
@@ -13,7 +14,7 @@ type Props={
 function availableMovie(){
   if (typeof document==='undefined')return 0;
   const bytes=Number(document.querySelector('meta[name="zero-dialogue-sample"]')?.getAttribute('content'));
-  return Number.isSafeInteger(bytes) && bytes>0 && bytes<20_000_000 ? bytes : 0;
+  return isVideoByteCount(bytes) ? bytes : 0;
 }
 
 export function DialogueSample({canRecord,visible,busy,paused,confirmReplacement,onLoad}:Props){

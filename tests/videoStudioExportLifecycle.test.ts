@@ -1,9 +1,36 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { prepareSceneImages, sceneImageBudget } from '../lib/sceneImageImport.ts';
 import { createVideoFramePlan, assertReportedVideoFrameDuration, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
 import { normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
 import { isCurrentVideoStudioExportOperation, prepareVideoStudioExportCut, videoStudioExportProjectKey } from '../lib/videoStudioProjectLifecycle.ts';
 import { VideoShareOperationGate, shouldReleaseVideoAfterHandoff } from '../lib/videoShareLifecycle.ts';
+
+test('scene photos share one input budget, decode in order and discard work after a project switch', async () => {
+  const big=new File([new Uint8Array(21*1024*1024)],'Foto.png',{type:'image/png'});
+  const next=new File(['fixture'],'Zweites.png',{type:big.type});
+  const capture=deferred<string>();
+  const calls:string[]=[];
+  const job=prepareSceneImages([big,next],()=>true,async file=>{
+    calls.push(file.name);
+    if(file===big)return capture.promise;
+    return 'zweites';
+  });
+  assert.deepEqual(calls,['Foto.png']);
+  capture.resolve('erstes');
+  assert.deepEqual(await job,['erstes','zweites']);
+  assert.deepEqual(calls,['Foto.png','Zweites.png']);
+  let active=true;
+  const stopped=await prepareSceneImages([big,next],()=>active,async file=>{
+    assert.equal(file,big);active=false;return 'discard';
+  });
+  assert.equal(stopped,undefined);
+  await assert.rejects(prepareSceneImages(Array(10).fill(big),()=>true,assert.fail),/200 MiB/);
+  const max={size:sceneImageBudget,type:big.type} as File;
+  assert.deepEqual(await prepareSceneImages([max],()=>true,async ()=>'image'),['image']);
+  await assert.rejects(prepareSceneImages([max,next],()=>true,assert.fail),/200 MiB/);
+  await assert.rejects(prepareSceneImages([new File(['x'],'not-an-image')],()=>true,assert.fail),/Bilddateien/);
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

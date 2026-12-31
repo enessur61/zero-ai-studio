@@ -1,24 +1,25 @@
 import {MAX_VIDEO_SCENES} from '../../../server/filmLimits.ts';
-import {awaitVideoRead} from '../../../lib/videoValidation.ts';
+import {awaitVideoRead,MAX_VIDEO_EXPORT_BYTES,isVideoByteCount} from '../../../lib/videoValidation.ts';
 import {sha256Blob} from './localArtifactShelf.ts';
-import {encodeCelBytes} from './celProject.ts';
-import {cutList,cutLimit,inspectCutClip,type CutClip,type CutVoice} from './celCut.ts';
+import {makePackage,openPackage} from './celPackage.ts';
+import {cutList,inspectCutClip,type CutClip,type CutVoice} from './celCut.ts';
 import {voiceForCut} from './celCutAudio.ts';
 import {readSounds,type SoundCue} from './celFoley.ts';
 import {frameLimit} from './celAnimation.ts';
 
-const original='ZERO-Cut-1',withEffects='ZERO-Cut-2',partSize=12_000_000;
+const original='ZERO-Cut-1',withEffects='ZERO-Cut-2';
+// Only legacy JSON parts use fixed 12 MB binary blocks.
+const partSize=12_000_000,headerLimit=512_000;
 const invalid='Das Schnittprojekt ist unvollständig, beschädigt oder gehört zu einer anderen Fassung.';
 type SavedFile={name:string;size:number;digest:string};
 type SavedClip=SavedFile&{sounds?:SoundCue[]};
 type Manifest={version:string;clips:SavedClip[];take:SavedFile&{at:number}|null};
-export type CutFiles={id:string;payload:Blob;count:number;version:string};
 
 function validName(name:string){
   return typeof name==='string'&&name.length>0&&name.length<=512&&!/[\0\r\n]/u.test(name);
 }
 function row(entry:SavedFile){
-  if(!entry||!validName(entry.name)||!Number.isSafeInteger(entry.size)||entry.size<1||entry.size>=cutLimit||
+  if(!entry||!validName(entry.name)||!isVideoByteCount(entry.size)||
      typeof entry.digest!=='string'||!/^[a-f0-9]{64}$/.test(entry.digest))throw Error(invalid);
   return {name:entry.name,size:entry.size,digest:entry.digest};
 }
@@ -26,7 +27,7 @@ function row(entry:SavedFile){
 /** The ID binds the ordered clip list, shot-local sounds and voice entry.
  * Unchanged legacy projects keep their exact ZERO-Cut-1 bytes and IDs.
  * Repeated clips share one stored source, but remain distinct edits. */
-export async function planCutFiles(clips:readonly CutClip[],voice:CutVoice|undefined,signal:AbortSignal):Promise<CutFiles>{
+export async function planCutFiles(clips:readonly CutClip[],voice:CutVoice|undefined,signal:AbortSignal){
   const version=cutList(clips).effects?withEffects:original;
   const known=new Map<File,SavedFile>();
   const entries=new Map<string,File>();
@@ -34,7 +35,8 @@ export async function planCutFiles(clips:readonly CutClip[],voice:CutVoice|undef
     signal.throwIfAborted();
     const old=known.get(file);
     if(old)return old;
-    const entry=row({name:file.name,size:file.size,digest:await sha256Blob(file)});
+    if(!isVideoByteCount(file.size))throw Error(invalid);
+    const entry=row({name:file.name,size:file.size,digest:await awaitVideoRead(()=>sha256Blob(file),signal)});
     known.set(file,entry);entries.set(entry.digest,file);
     return entry;
   }
@@ -47,33 +49,16 @@ export async function planCutFiles(clips:readonly CutClip[],voice:CutVoice|undef
     if(!Number.isInteger(voice.at)||!clips[voice.at])throw Error(invalid);
     manifest.take={...await save(voice.file),at:voice.at};
   }
-  const header=new Blob([JSON.stringify(manifest)]);
-  if(header.size>512_000)throw Error(invalid);
-  const id=await sha256Blob(header);
-  const prefix=new Uint8Array(4);
-  new DataView(prefix.buffer).setUint32(0,header.size);
-  const payload=new Blob([prefix,header,...entries.values()]);
-  signal.throwIfAborted();
-  return {id,payload,count:Math.ceil(payload.size/partSize),version};
+  const project=await makePackage('Schnitt',manifest,[...entries.values()],headerLimit,signal);
+  return {...project,version};
 }
 
-export async function cutFilePart(plan:CutFiles,index:number,signal:AbortSignal){
-  const {id,payload,count,version}=plan;
-  if(!Number.isSafeInteger(index)||index<0||index>=count)throw Error(invalid);
-  const part=payload.slice(index*partSize,(index+1)*partSize);
-  const bytes=new Uint8Array(await awaitVideoRead(()=>part.arrayBuffer(),signal));
-  const data=encodeCelBytes(bytes);
-  const blob=new Blob([JSON.stringify({version,id,index,count,data})],{type:'application/json'});
-  if(blob.size>=cutLimit)throw Error(invalid);
-  return {blob,name:'ZERO-Schnitt-'+id.slice(0,10)+'-'+String(index+1).padStart(2,'0')+'-von-'+count+'.json'};
-}
-
-async function unpack(files:readonly File[],signal:AbortSignal){
+async function unpackLegacy(files:readonly File[],signal:AbortSignal){
   if(!files.length||files.length>4)throw Error(invalid);
   const parts:Blob[]=new Array(files.length);
   let id='',version='';
   for(const file of files){
-    if(!file.size||file.size>=cutLimit)throw Error(invalid);
+    if(!file.size||file.size>4*partSize/3+headerLimit)throw Error(invalid);
     const raw=await awaitVideoRead(()=>file.text(),signal);
     let parsed;
     try{parsed=JSON.parse(raw);}catch{throw Error(invalid);}
@@ -91,14 +76,22 @@ async function unpack(files:readonly File[],signal:AbortSignal){
     parts[index]=new Blob([bytes]);
   }
   const payload=new Blob(parts);
-  if(payload.size<5||payload.size>2*cutLimit+512_004)throw Error(invalid);
-  const end=4+new DataView(await payload.slice(0,4).arrayBuffer()).getUint32(0);
+  if(payload.size<5)throw Error(invalid);
+  const end=4+new DataView(await awaitVideoRead(()=>payload.slice(0,4).arrayBuffer(),signal)).getUint32(0);
   const header=payload.slice(4,end);
-  if(end>512_004||end>=payload.size||await sha256Blob(header)!==id)throw Error(invalid);
-  const raw=await header.text();
+  if(end>headerLimit+4||end>=payload.size||await awaitVideoRead(()=>sha256Blob(header),signal)!==id)throw Error(invalid);
+  const raw=await awaitVideoRead(()=>header.text(),signal);
   let parsed;
   try{parsed=JSON.parse(raw);}catch{throw Error(invalid);}
-  if(parsed?.version!==version||!Array.isArray(parsed.clips)||!parsed.clips.length||parsed.clips.length>MAX_VIDEO_SCENES)throw Error(invalid);
+  if(parsed?.version!==version)throw Error(invalid);
+  return {raw,manifest:parsed,media:payload.slice(end)};
+}
+
+async function unpack(files:readonly File[],signal:AbortSignal){
+  const {raw,manifest:parsed,media}=await openPackage(files,headerLimit,2*MAX_VIDEO_EXPORT_BYTES,signal)
+    ??await unpackLegacy(files,signal);
+  const version=parsed?.version;
+  if((version!==original&&version!==withEffects)||!Array.isArray(parsed.clips)||!parsed.clips.length||parsed.clips.length>MAX_VIDEO_SCENES)throw Error(invalid);
   const clips:SavedClip[]=parsed.clips.map((clip:SavedClip)=>{
     const saved=row(clip);
     if(clip.sounds===undefined)return saved;
@@ -108,21 +101,22 @@ async function unpack(files:readonly File[],signal:AbortSignal){
   });
   if(version===withEffects&&!clips.some(clip=>clip.sounds))throw Error(invalid);
   const manifest:Manifest={version,clips,take:parsed.take?{...row(parsed.take),at:parsed.take.at}:null};
-  if(JSON.stringify(manifest)!==raw||manifest.clips.reduce((n,c)=>n+c.size,0)>=cutLimit||
+  if(JSON.stringify(manifest)!==raw||manifest.clips.reduce((n,c)=>n+c.size,0)>MAX_VIDEO_EXPORT_BYTES||
     (manifest.take&&(!Number.isInteger(manifest.take.at)||!manifest.clips[manifest.take.at])))throw Error(invalid);
-  return {payload,manifest,end};
+  return {payload:media,manifest};
 }
 
 export async function readCutFiles(files:readonly File[],signal:AbortSignal){
-  const {manifest,payload,end}=await unpack(files,signal);
-  let pos=end;
+  const {manifest,payload}=await unpack(files,signal);
+  let pos=0;
   const known=new Map<string,Blob>();
   async function obtain(entry:SavedFile){
     signal.throwIfAborted();
     let part=known.get(entry.digest);
     if(!part){
       part=payload.slice(pos,pos+entry.size);
-      if(await sha256Blob(part)!==entry.digest)throw Error(invalid);
+      const source=part;
+      if(part.size!==entry.size||await awaitVideoRead(()=>sha256Blob(source),signal)!==entry.digest)throw Error(invalid);
       known.set(entry.digest,part);pos+=entry.size;
     }
     if(part.size!==entry.size)throw Error(invalid);

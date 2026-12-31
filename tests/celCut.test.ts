@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {MAX_VIDEO_EXPORT_BYTES} from '../lib/videoValidation.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
@@ -7,7 +8,7 @@ import {join} from 'node:path';
 import {cutList,inspectCutClip,makeCelCut,verifyCut,type CutClip} from '../src/zero/studio/celCut.ts';
 import {trackPlacement,audioEnergyMatches,voiceForCut,remainingLead,recordingCheck} from '../src/zero/studio/celCutAudio.ts';
 import {maxCues,overlaySounds,readSounds,renderSound,sounds,soundTimeline,voicePriority,type SoundCue} from '../src/zero/studio/celFoley.ts';
-import {cutFilePart,planCutFiles,readCutFiles} from '../src/zero/studio/celCutProject.ts';
+import {planCutFiles,readCutFiles} from '../src/zero/studio/celCutProject.ts';
 
 const one:CutClip={file:new File(['test'],'01.mp4'),width:1280,height:720,frames:240,setup:'A'};
 const testSignal=new AbortController().signal;
@@ -24,7 +25,11 @@ test('refuse incompatible decoder descriptions, orientation and oversize cuts',(
     assert.throws(()=>cutList([one,{...one,...change}]),/H.264/);
   }
   const big={...one,file:{size:10_000_000} as File};
-  assert.throws(()=>cutList([big,big]),/20 MB/);
+  assert.equal(cutList([big,big]).bytes,20_000_000);
+  assert.equal(cutList([big,big,big]).bytes,30_000_000);
+  const ceiling={...one,file:{size:MAX_VIDEO_EXPORT_BYTES} as File};
+  assert.equal(cutList([ceiling]).bytes,MAX_VIDEO_EXPORT_BYTES);
+  assert.throws(()=>cutList([ceiling,one]),/220 MiB/);
   assert.equal(cutList([big,one]).bytes,10_000_004);
 });
 test('one continuous take starts exactly at its cut and is never silently clipped',()=>{
@@ -102,9 +107,8 @@ test('portable cuts bind order and original bytes, replaying duplicates as indep
   const first=await inspectCutClip(fixture('red'),testSignal);
   const second=await inspectCutClip(fixture('blue'),testSignal);
   const plan=await planCutFiles([second,first,second],undefined,testSignal);
-  assert.equal(plan.count,1);
-  const part=await cutFilePart(plan,0,testSignal);
-  const files=[new File([part.blob],part.name)];
+  const files=[new File([plan.blob],plan.name)];
+  assert.match(plan.name,/\.zero$/);
   const restored=await readCutFiles(files,testSignal);
   assert.equal(restored.clips.length,3);assert.equal(restored.voice,undefined);
   assert.notEqual(restored.clips[0],restored.clips[2]);
@@ -114,36 +118,44 @@ test('portable cuts bind order and original bytes, replaying duplicates as indep
   const withVoice=await planCutFiles([second,first,second],{file:first.file,at:0},testSignal);
   const moved=await planCutFiles([second,first,second],{file:first.file,at:2},testSignal);
   assert.notEqual(plan.id,withVoice.id);assert.notEqual(moved.id,withVoice.id);
-  const wrong=await cutFilePart(withVoice,0,testSignal);
-  await assert.rejects(readCutFiles([new File([wrong.blob],wrong.name)],testSignal),/WAV/);
-  const saved=JSON.parse(await part.blob.text());
-  const bytes=Buffer.from(saved.data,'base64');
-  bytes[bytes.length-17]^=1;
-  saved.data=bytes.toString('base64');
-  await assert.rejects(readCutFiles([new File([JSON.stringify(saved)],part.name)],testSignal),/beschädigt/);
+  await assert.rejects(readCutFiles([new File([withVoice.blob],withVoice.name)],testSignal),/WAV/);
+  const bytes=new Uint8Array(await plan.blob.arrayBuffer());
+  for(const offset of [2,35,71,82,bytes.length-17]){
+    const damaged=bytes.slice();damaged[offset]^=1;
+    await assert.rejects(readCutFiles([new File([damaged],plan.name)],testSignal),/beschädigt/);
+  }
+  for(const data of [[bytes.subarray(0,bytes.length-2)],[bytes,'junk']]){
+    await assert.rejects(readCutFiles([new File(data,plan.name)],testSignal),/beschädigt/);
+  }
   await assert.rejects(readCutFiles([...files,...files],testSignal),/beschädigt/);
   await assert.rejects(readCutFiles(files,AbortSignal.abort()),{name:'AbortError'});
 });
 
-test('cuts over one part stay under the download ceiling and reject missing, repeated and mismatched pieces',async()=>{
+test('one project can exceed 20 MB and old split JSON sets still verify in either order',async()=>{
   // An actual AVC movie with a large legal "free" box spans two parts.
-  const padding=new Uint8Array(12_000_001);
+  const padding=new Uint8Array(21_000_001);
   new DataView(padding.buffer).setUint32(0,padding.length);
   padding.set([102,114,101,101],4);
   const huge=await inspectCutClip(new File([fixture('purple'),padding],'one.mp4',{type:'video/mp4'}),testSignal);
   const plan=await planCutFiles([huge],undefined,testSignal);
-  assert.equal(plan.count,2);
+  assert.ok(plan.blob.size>20_000_000&&plan.blob.size<huge.file.size+2048);
+  const archive=new File([plan.blob],plan.name);
+  const restored=await readCutFiles([archive],testSignal);
+  assert.equal(restored.clips[0].file.size,huge.file.size);
+  assert.equal((await planCutFiles(restored.clips,undefined,testSignal)).id,plan.id);
+  // Rebuild an old split transport with its original payload and manifest ID.
+  const legacy=archive.slice('ZERO1\n'.length+64);
   const parts:File[]=[];
-  for(let i=0;i<2;i++){
-    const part=await cutFilePart(plan,i,testSignal);
-    assert.ok(part.blob.size>0&&part.blob.size<20_000_000);
-    parts.push(new File([part.blob],part.name));
+  for(let index=0;index<2;index++){
+    const slice=legacy.slice(index*12_000_000,(index+1)*12_000_000);
+    const data=Buffer.from(await slice.arrayBuffer()).toString('base64');
+    parts.push(new File([JSON.stringify({id:plan.id,version:plan.version,count:2,index,data})],index+'.json'));
   }
   await assert.rejects(readCutFiles([parts[1]],testSignal),/beschädigt/);
   await assert.rejects(readCutFiles([parts[1],parts[1]],testSignal),/beschädigt/);
   const item=JSON.parse(await parts[1].text());
   const wrong=new File([JSON.stringify({...item,id:'5'.repeat(64)})],'wrong.json');
-  await assert.rejects(readCutFiles([parts[1],wrong],testSignal),/beschädigt/);
+  await assert.rejects(readCutFiles([parts[0],wrong],testSignal),/beschädigt/);
   const recovered=await readCutFiles(parts.reverse(),testSignal);
   assert.equal(recovered.clips.length,1);
   assert.equal(recovered.clips[0].frames,12);
@@ -151,8 +163,7 @@ test('cuts over one part stay under the download ceiling and reject missing, rep
   assert.equal((await planCutFiles(recovered.clips,undefined,testSignal)).id,plan.id);
   // An intact list cannot make invalid source media admissible.
   const invalid=await planCutFiles([one],undefined,testSignal);
-  const part=await cutFilePart(invalid,0,testSignal);
-  await assert.rejects(readCutFiles([new File([part.blob],part.name)],testSignal),/MP4/);
+  await assert.rejects(readCutFiles([new File([invalid.blob],invalid.name)],testSignal),/MP4/);
 });
 
 
@@ -237,16 +248,19 @@ test('sound archives bind timing to each occurrence of a clip, preserve v1 and r
   }
   assert.equal((await planCutFiles([clip,{...clip,sounds:[]},clip],undefined,testSignal)).id,muted.id);
   assert.notEqual((await planCutFiles([clip,clip,changed],undefined,testSignal)).id,plan.id);
-  const part=await cutFilePart(plan,0,testSignal);
-  const read=await readCutFiles([new File([part.blob],part.name)],testSignal);
+  const read=await readCutFiles([new File([plan.blob],plan.name)],testSignal);
   assert.deepEqual(read.clips.map(c=>c.sounds),[undefined,[foley],undefined]);
   assert.equal((await planCutFiles(read.clips,undefined,testSignal)).id,plan.id);
   assert.equal(cutList(read.clips).effects,1);
-  const edited=JSON.parse(await part.blob.text());
-  edited.version='ZERO-Cut-1';
-  await assert.rejects(readCutFiles([new File([JSON.stringify(edited)],part.name)],testSignal),/beschädigt/);
+  const raw=Buffer.from(await plan.blob.arrayBuffer());
+  const position=raw.indexOf('ZERO-Cut-2');
+  assert.ok(position>0);raw[position+9]=49;
+  await assert.rejects(readCutFiles([new File([raw],plan.name)],testSignal),/beschädigt/);
+  const legacy={version:'ZERO-Cut-1',id:plan.id,index:0,count:1,
+    data:Buffer.from(await plan.blob.slice('ZERO1\n'.length+64).arrayBuffer()).toString('base64')};
+  await assert.rejects(readCutFiles([new File([JSON.stringify(legacy)],'x.json')],testSignal),/beschädigt/);
   await assert.rejects(planCutFiles([{...clip,sounds:[{...foley,frame:clip.frames}]}],undefined,testSignal),/Geräusch/);
   const fake={...clip,frames:240,sounds:[{...foley,frame:140}]};
-  const invalid=await cutFilePart(await planCutFiles([fake],undefined,testSignal),0,testSignal);
+  const invalid=await planCutFiles([fake],undefined,testSignal);
   await assert.rejects(readCutFiles([new File([invalid.blob],invalid.name)],testSignal),/Geräusch/);
 });

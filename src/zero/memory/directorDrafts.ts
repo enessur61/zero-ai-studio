@@ -1,3 +1,5 @@
+import { isVideoByteCount } from '../../../lib/videoValidation.ts';
+
 // Only authoring fields. A draft can never be executed or restore consent, jobs or assets.
 export const MAX_DIRECTOR_DRAFTS = 12;
 export type DirectorDraftInput = {
@@ -52,8 +54,7 @@ export function isExampleContinuation(value:unknown):value is ExampleContinuatio
   return record(value) && exact(value,['draft','videoBytes']) &&
     isDirectorDraftInput(value.draft) && value.draft.narration==='local-cast' &&
     !value.draft.seriesId && !value.draft.characterId &&
-    typeof value.videoBytes==='number' && Number.isSafeInteger(value.videoBytes) &&
-    value.videoBytes>0 && value.videoBytes<20_000_000;
+    isVideoByteCount(value.videoBytes);
 }
 
 // A portable brief is not a storage operation. Never carry the owner, a

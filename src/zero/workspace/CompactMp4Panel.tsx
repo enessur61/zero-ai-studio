@@ -99,11 +99,11 @@ export function CompactMp4Panel({video,projectId,title,gate,disabled,onBusy,onSt
 
   return <section aria-label="Kleine MP4-Kopie" className="space-y-2 rounded-xl border border-sky-400/20 bg-sky-400/[0.05] p-3 text-xs leading-relaxed text-slate-300">
     <div className="flex flex-wrap items-baseline justify-between gap-1">
-      <h3 className="text-sm font-semibold text-sky-100">Kopie unter 20 MB</h3>
+      <h3 className="text-sm font-semibold text-sky-100">Kopie unter 20 MB für ChatGPT</h3>
       <span className="tabular-nums">{copy?megabytes(copy.size)+' · 720p':megabytes(video.sizeBytes)+' Original'}</span>
     </div>
     {!copy && progress===null && <>
-      <p>ZERO verkleinert das Bild lokal auf 720p. {video.hasAudioTrack?'Die Tonspur bleibt unverändert. ':''}Das Original bleibt erhalten.</p>
+      <p>Nur zum Teilen im Chat. Auf Wunsch erstellt ZERO lokal eine separate Kopie in 720p. {video.hasAudioTrack?'Die Tonspur bleibt unverändert. ':''}Das Original bleibt erhalten.</p>
       <button type="button" className={button} disabled={disabled} onClick={convert}>Kleine Kopie erstellen</button>
     </>}
     {progress!==null && <>

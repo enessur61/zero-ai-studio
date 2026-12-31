@@ -1,6 +1,5 @@
 import {useEffect,useRef,useState,type RefObject} from 'react';
-import {cutLimit} from '../studio/celCut.ts';
-import {awaitVideoRead} from '../../../lib/videoValidation.ts';
+import {awaitVideoRead,isVideoByteCount} from '../../../lib/videoValidation.ts';
 
 type Source={file:Blob;url:string};
 type Props={file:Blob;name:string;muted:boolean;compact?:boolean;playerRef?:RefObject<HTMLVideoElement|null>};
@@ -32,7 +31,7 @@ export function CelVideoPlayer({file,name,muted,compact=false,playerRef}:Props){
         if(retry){
           // Make a single contiguous MP4 on request only. Drawing and cut
           // outputs are separately limited before they reach this player.
-          if(!file.size||file.size>=cutLimit)throw Error('size');
+          if(!isVideoByteCount(file.size))throw Error('size');
           readTimer=window.setTimeout(()=>{setProblem('failed');abort.abort();},15000);
           const data=await awaitVideoRead(()=>file.arrayBuffer(),signal);
           if(signal.aborted)return;

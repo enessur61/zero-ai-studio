@@ -1,12 +1,12 @@
 import type { InputAudioTrack } from 'mediabunny';
-import { awaitVideoRead } from '../../../lib/videoValidation.ts';
+import { awaitVideoRead, MAX_VIDEO_EXPORT_BYTES } from '../../../lib/videoValidation.ts';
 import { MAX_SPOKEN_FRAME_SECONDS } from '../evolution/exportReadiness.ts';
 import { fps } from './celAnimation.ts';
 
 export const rate=48_000;
 export const bitrate=128_000;
 const perFrame=rate/fps;
-const unsupported='Bitte eine eigene WAV- oder M4A-Aufnahme unter 20 MB mit ein oder zwei Kanälen wählen.';
+const unsupported='Bitte eine eigene WAV- oder M4A-Aufnahme mit ein oder zwei Kanälen wählen.';
 const shifted='Die Tonprüfung konnte Aufnahme und Zeitpunkt im fertigen Film nicht bestätigen.';
 
 export function trackPlacement(frames:number,start:number,length:number){
@@ -88,7 +88,7 @@ export async function freshCutMix(frames:number,signal:AbortSignal){
 export async function voiceForCut(file:File,frames:number,start:number,signal:AbortSignal){
   signal.throwIfAborted();
   trackPlacement(frames,start,1);
-  if(file.size<44||file.size>=20_000_000)throw Error(unsupported);
+  if(file.size<44||file.size>MAX_VIDEO_EXPORT_BYTES)throw Error(unsupported);
   const {Input,BlobSource,MP4,WAVE}=await import('mediabunny');
   const input=new Input({source:new BlobSource(file),formats:[MP4,WAVE]});
   const stop=()=>input.dispose();

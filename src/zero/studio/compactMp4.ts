@@ -9,12 +9,12 @@ import { MAX_VIDEO_EXPORT_BYTES } from '../../../lib/videoValidation.ts';
 import { createDataFilmTarget } from './dataFilmFrames.ts';
 import { captionChanges,inspectCaptionKeys,protectCaptionChange,type CaptionKeys } from './captionChanges.ts';
 
-// Decimal MB. Never require that an upload destination accepts 20 MiB.
+// Optional ChatGPT attachment only. Never apply this to the Studio master.
 export const COMPACT_LIMIT = 20_000_000;
 type Source = Pick<VideoRenderResult,'blob'|'sizeBytes'|'durationSec'|'mimeType'|'hasAudioTrack'|
   'audioTrackMetadataVerified'|'audioPlaybackVerified'|'videoDecodeVerified'|'subtitleSrt'>;
 const unsupported = 'Für diese Kopie braucht ZERO einen geprüften 24-fps-Film bis 120 Sekunden in 9:16 oder 16:9 mit H.264 und optionalem Stereo-AAC.';
-const tooLarge = 'Der Browser hält die Grenze von 20 MB bei diesem Film nicht ein.';
+const tooLarge = 'Die Kopie für ChatGPT bleibt über 20 MB. Dein Original bleibt unverändert.';
 const invalidAudio = 'Die Tonspur der Kopie stimmt nicht mit dem Original überein.';
 
 export function canMakeCompactCopy(source:Source):source is Source & {blob:Blob} {

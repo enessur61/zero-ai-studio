@@ -1,3 +1,4 @@
+import { prepareSceneImages } from '../lib/sceneImageImport.ts';
 import { BodyKeyframeEditor } from './BodyKeyframeEditor.tsx';
 import { canAuthorBodyKeys, compileAuthoredBodyPrompt, type BodyKeyframeDraft } from '../lib/authoredBodyKeyframes.ts';
 import { acquireProjectVideoDecodeSource, ProjectVideoReadError, type ProjectVideoDecodeSource } from '../lib/projectVideoDecodeSource.ts';
@@ -125,6 +126,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
   // Async callbacks read the current selection even before effect cleanup runs.
   const activeProjectIdRef = useRef(currentProject?.id ?? '');
   const activeProjectGenerationRef = useRef(0);
+  const sceneImageRequest = useRef(0);
   if (activeProjectIdRef.current !== (currentProject?.id ?? '')) {
     activeProjectIdRef.current = currentProject?.id ?? '';
     activeProjectGenerationRef.current += 1;
@@ -1082,33 +1084,13 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
   }
 
   async function handleImportSceneImages(files: FileList | null) {
-    if (!files?.length || !scenes.length) return;
-    const selected = Array.from(files).filter((file) => file.type.startsWith('image/')).slice(0, 10);
-    if (!selected.length) {
-      setError('Bitte wähle gültige Bilddateien aus.');
-      return;
-    }
+    if (!files?.length || !scenes.length || !currentProject || scenesOwnerProjectId !== currentProject.id) return;
+    const generation = activeProjectGenerationRef.current;
+    const request = ++sceneImageRequest.current;
+    const current = () => sceneImageRequest.current === request && ownsProjectOperation(currentProject.id, generation);
     try {
-      const optimized = await Promise.all(selected.map(async (file) => {
-        if (file.size > 20 * 1024 * 1024) {
-          throw new Error(`„${file.name}“ ist größer als 20 MB.`);
-        }
-        const source = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const url = URL.createObjectURL(file);
-          const img = new Image();
-          img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
-          img.onerror = () => { URL.revokeObjectURL(url); reject(new Error(`„${file.name}“ konnte nicht geöffnet werden.`)); };
-          img.src = url;
-        });
-        const scale = Math.min(1, 1920 / Math.max(source.width, source.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(source.width * scale));
-        canvas.height = Math.max(1, Math.round(source.height * scale));
-        const context = canvas.getContext('2d');
-        if (!context) throw new Error('Bildverarbeitung ist auf diesem Gerät nicht verfügbar.');
-        context.drawImage(source, 0, 0, canvas.width, canvas.height);
-        return canvas.toDataURL('image/jpeg', 0.84);
-      }));
+      const optimized = await prepareSceneImages(Array.from(files), current);
+      if (!optimized || !current()) return;
       setScenes((previous) => previous.map((scene, index) => ({
         ...scene,
         imageUrl: optimized[index % optimized.length],
@@ -1117,7 +1099,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
       setResult(null);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bilder konnten nicht importiert werden.');
+      if (current()) setError(err instanceof Error ? err.message : 'Bilder konnten nicht importiert werden.');
     }
   }
 
@@ -1541,7 +1523,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
         <div className="lg:col-span-7 space-y-3">
           <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 space-y-2">
             <label className="text-sm font-medium text-white block">Eigene Szenenbilder vom iPhone hinzufügen</label>
-            <p className="text-xs text-slate-400">Wähle bis zu 10 Fotos oder Grafiken aus deiner Mediathek. ZERO verteilt sie automatisch auf die Szenen und nutzt sie für den Videoexport.</p>
+            <p className="text-xs text-slate-400">Wähle bis zu 10 Fotos oder Grafiken mit insgesamt bis zu 200 MiB aus deiner Mediathek. ZERO verteilt sie automatisch auf die Szenen und nutzt sie für den Videoexport.</p>
             <input
               type="file"
               accept="image/*"

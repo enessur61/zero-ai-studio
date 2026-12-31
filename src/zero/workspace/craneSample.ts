@@ -17,8 +17,15 @@ const next={
   part1:{file:'Schnitt-1.json',bytes:16000126,sha:'11ce47bb3b483e559697e3e078f9cd4ccb6724c67673dd001f48c36bb6914162'},
   part2:{file:'Schnitt-2.json',bytes:6592114,sha:'850b608452a05429590b8d419461df31217e2e69047605e6bd637170e0d0343a'},
 } as const;
-const samples={...original,...next};
-export type DrawingSample=Exclude<keyof typeof samples,'cut'|'part1'|'part2'>;
+export const nightFolder='/assets/zero-vollschnitt-311226/';
+export const nightFilm=nightFolder+'Nao-Abend-und-Nacht.mp4';
+export const nightFile='Nao-Abend-und-Nacht.zero';
+const samples={...original,...next,night:{file:nightFile,bytes:26286754,sha:'c7b9d779f2a178a42943fd6d4df699290ef937907cc4f46dda0382942b0c9691'}};
+export type DrawingSample=Exclude<keyof typeof samples,'cut'|'part1'|'part2'|'night'>;
+
+export function hasNightCut(){
+  return Boolean(localPreviewVersion()&&document.querySelector('meta[name="zero-night-cut"]')?.getAttribute('content')==='edition-01');
+}
 
 export function hasCraneSample(){
   return Boolean(localPreviewVersion()&&document.querySelector('meta[name="zero-crane-sample"]')?.getAttribute('content')==='cut-01');
@@ -49,10 +56,12 @@ export async function readCraneSample(kind:keyof typeof samples,signal:AbortSign
   const failed='Das Beispiel konnte nicht geprüft werden. Deine Auswahl bleibt erhalten.';
   signal.throwIfAborted();
   const flight=Object.hasOwn(next,kind);
-  if(!Object.hasOwn(samples,kind)||!(flight?hasFlightSample():hasCraneSample()))throw Error(failed);
-  const response=await fetch((flight?flightFolder:craneFolder)+sample.file,{signal,mode:'same-origin',redirect:'error',cache:'no-store'});
+  const native=kind==='night';
+  if(!Object.hasOwn(samples,kind)||!(native?hasNightCut():flight?hasFlightSample():hasCraneSample()))throw Error(failed);
+  const mime=native?'application/octet-stream':'application/json';
+  const response=await fetch((native?nightFolder:flight?flightFolder:craneFolder)+sample.file,{signal,mode:'same-origin',redirect:'error',cache:'no-store'});
   const length=response.headers.get('content-length');
-  if(response.status!==200||response.redirected||response.headers.get('content-type')?.split(';')[0]!=='application/json'||
+  if(response.status!==200||response.redirected||response.headers.get('content-type')?.split(';')[0]!==mime||
      !response.body||length!==null&&Number(length)!==sample.bytes){
     await response.body?.cancel().catch(()=>{});
     throw Error(failed);
@@ -74,7 +83,7 @@ export async function readCraneSample(kind:keyof typeof samples,signal:AbortSign
     reader.releaseLock();
   }
   signal.throwIfAborted();
-  const file=new File([data],sample.file,{type:'application/json'});
+  const file=new File([data],sample.file,{type:mime});
   if(index!==sample.bytes||await sha256Blob(file)!==sample.sha)throw Error(failed);
   signal.throwIfAborted();
   return file;

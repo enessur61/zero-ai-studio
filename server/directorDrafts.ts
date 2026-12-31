@@ -1,4 +1,5 @@
 import type { RequestHandler } from 'express';
+import { isVideoByteCount } from '../lib/videoValidation.ts';
 import { asyncRoute } from './asyncRoute.ts';
 import { getZeroPrincipal } from './projectIdentity.ts';
 import { isSameOriginRequest } from './zeroCostGuard.ts';
@@ -87,8 +88,7 @@ export function createDirectorDraftHandler(
       if (!isDirectorDraftBook(book)) throw new Error('Unreadable draft shelf');
       const neonExample = isDirectorDraftInput(store.neonExample) ? store.neonExample : undefined;
       const size = store.exampleVideoBytes;
-      const exampleVideoBytes = neonExample && typeof size==='number' && Number.isSafeInteger(size) &&
-        size>0 && size<20_000_000 ? size : undefined;
+      const exampleVideoBytes = neonExample && isVideoByteCount(size) ? size : undefined;
       const continuation = store.location==='test' && exampleVideoBytes && isExampleContinuation(store.continuation)
         ? store.continuation : undefined;
       const details = { location:store.location,neonExample,exampleVideoBytes,continuation };

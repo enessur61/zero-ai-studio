@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import { craneFolder,flightFolder,hasCraneSample,hasFlightSample } from './craneSample.ts';
+import { craneFolder,flightFolder,hasCraneSample,hasFlightSample,hasNightCut } from './craneSample.ts';
 import { ArrowDown, ArrowLeft, ArrowRight, Download, MoveUpRight } from 'lucide-react';
 import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
 import { directionDocument, filmStyleNames, planFilmDirection, type FilmDirectionPlan } from '../compiler/cinematicShots.ts';
@@ -140,6 +140,7 @@ export function AnimeBrief({busy,confirm,onLoad,onWrite}:{busy:boolean;confirm:b
         <button type="button" className="min-h-11 text-left underline underline-offset-4" onClick={()=>setSilent(value=>!value)}>
           {flight?'Stumme Fassung zeigen · 10 s':'Fassung mit Ton zeigen · 16 s'}
         </button>
+        {hasNightCut()&&<a href="#abend-und-nacht" className="inline-flex min-h-11 items-center gap-1 underline underline-offset-4">Abend und Nacht schneiden · 25 s</a>}
         <a href={flightFolder+'index.html'} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-1">Film und Dateien <MoveUpRight size={14}/></a>
       </div>}
       {ask&&confirm?<div className="mt-4 rounded-xl bg-black/20 p-3 text-sm text-slate-100">

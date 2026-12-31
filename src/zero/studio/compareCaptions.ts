@@ -125,7 +125,7 @@ export async function inspectCaptionCopy(original:Blob,copy:Blob,srt:string,dura
   signal.throwIfAborted();
   const changes=captionChanges(srt,duration);
   if(!changes || original===copy || ![original,copy].every(b=>b instanceof Blob && b.type==='video/mp4' &&
-      b.size>0 && b.size<=MAX_VIDEO_EXPORT_BYTES) || copy.size>=20_000_000)throw Error(noReview);
+      b.size>0 && b.size<=MAX_VIDEO_EXPORT_BYTES))throw Error(noReview);
   let completed=0;
   const next=()=>onProgress?.(Math.round(++completed*100/(2*changes.frames.length)));
   const before=await read(original,changes,signal,next);

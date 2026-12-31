@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { MAX_VIDEO_EXPORT_BYTES } from '../lib/videoValidation.ts';
 import assert from 'node:assert/strict';
 import {
   changeDirectorDrafts, emptyDirectorDrafts, isDirectorDraftBook, isDirectorDraftInput, isExampleContinuation,
@@ -13,12 +14,14 @@ const film: DirectorDraftInput = {
 const now = '2026-12-29T19:11:27.000Z';
 const save = (revision: number, draft = film) => ({action: 'save' as const, revision, draft});
 
-test('a private sequel is local-only, cannot inject a media URL and fits below 20 MB', () => {
+test('a private sequel is local-only, cannot inject a media URL and accepts full-size video', () => {
   const draft={...film,seriesId:'',characterId:''};
   const sample={draft,videoBytes:14_649_223};
   assert.ok(isExampleContinuation(sample));
-  assert.ok(isExampleContinuation({...sample,videoBytes:19_999_999}));
-  for (const n of [0,-1,1.5,NaN,Infinity,'240',20_000_000]) {
+  for(const videoBytes of [19_999_999,20_000_000,20_000_001,54_000_000,MAX_VIDEO_EXPORT_BYTES]){
+    assert.ok(isExampleContinuation({...sample,videoBytes}));
+  }
+  for (const n of [0,-1,1.5,NaN,Infinity,'240',MAX_VIDEO_EXPORT_BYTES+1]) {
     assert.equal(isExampleContinuation({...sample,videoBytes:n}),false);
   }
   for (const change of [{characterId:'other'},{seriesId:'other'},{narration:'choose'},{sendAudioReferences:true}]) {

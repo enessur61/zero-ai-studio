@@ -1,3 +1,4 @@
+import { isVideoByteCount } from '../../../lib/videoValidation.ts';
 import { inspectMp4Tracks } from '../../../lib/mp4Tracks.ts';
 import { assertMp4TimelineMatches, inspectMp4Timeline } from '../../../lib/mp4Timeline.ts';
 import { encodeGraphicFrames } from './dataFilmFrames.ts';
@@ -42,7 +43,7 @@ export function drawingMatches(original:Uint8ClampedArray,copy:Uint8ClampedArray
 
 async function checkMovie(blob:Blob,frames:readonly number[],art:readonly Uint8ClampedArray[],width:number,height:number,
   probe:CanvasRenderingContext2D,signal:AbortSignal,progress:Progress){
-  if(!blob.size||blob.size>=20_000_000)throw Error('Die Szene liegt außerhalb der 20-MB-Grenze. Bitte die Länge oder die Auflösung verringern.');
+  if(!isVideoByteCount(blob.size))throw Error(failure);
   const tracks=await inspectMp4Tracks(blob,signal);
   const timeline=await inspectMp4Timeline(blob,signal);
   const seconds=frames.length/fps;

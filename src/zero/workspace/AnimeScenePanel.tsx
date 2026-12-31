@@ -288,7 +288,7 @@ export function AnimeScenePanel({disabled,onBusy,canTransfer,onTransfer,onCut,sh
           <Choice name="Anime-Auflösung" items={{hd:'1080p · Full HD',small:'720p · HD'}} value={s.hd?'hd':'small'} change={k=>change({hd:k==='hd'})}/>
           <label className="flex min-h-11 items-center gap-2 text-xs"><input type="checkbox" className="size-4" checked={s.sound}
             onChange={e=>change({sound:e.target.checked})}/>Geräusche für Szene und Bewegung</label>
-          <p className={text}>24 Bilder/s · {animeSounds(s).length} Geräusche{voice?' und deine Aufnahme':''} im Export. Die MP4 bleibt unter 20 MB oder ZERO meldet dir, was nicht passt.</p>
+          <p className={text}>24 Bilder/s · {animeSounds(s).length} Geräusche{voice?' und deine Aufnahme':''} im Export. Der Export verwendet die gewählte Auflösung.</p>
         </div>
         <div className="grid grid-cols-2 gap-2">
           {!saved?<button type="button" className={button} onClick={prepare}>Entwurf vorbereiten</button>:

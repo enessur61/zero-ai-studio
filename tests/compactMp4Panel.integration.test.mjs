@@ -33,7 +33,8 @@ test('local compact copies release the same share gate on background, rejection 
   await render({...video,videoDecodeVerified:false});
   assert.equal(document.querySelector('button'),null);
   await render();
-  assert.match(document.body.textContent,/Kopie unter 20 MB/);
+  assert.match(document.body.textContent,/Kopie unter 20 MB für ChatGPT/);
+  assert.deepEqual(calls,[]);
   gate.updateCurrent(video,'p','q');
   await click();
   assert.deepEqual(calls,[]);

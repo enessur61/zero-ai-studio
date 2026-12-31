@@ -3,12 +3,13 @@ import {Clapperboard} from 'lucide-react';
 import {CelVideoPlayer} from './CelVideoPlayer.tsx';
 import {CelSoundPanel} from './CelSoundPanel.tsx';
 import type {SoundCue} from '../studio/celFoley.ts';
-import {hasCraneSample,hasFlightSample,readCraneSample} from './craneSample.ts';
+import {hasCraneSample,hasFlightSample,hasNightCut,nightFilm,nightFile,nightFolder,readCraneSample} from './craneSample.ts';
 import {MAX_VIDEO_SCENES} from '../../../server/filmLimits.ts';
 import {MAX_SPOKEN_FRAME_SECONDS} from '../evolution/exportReadiness.ts';
-import {cutLimit,cutList,inspectCutClip,makeCelCut,type CutClip} from '../studio/celCut.ts';
+import {MAX_VIDEO_EXPORT_BYTES} from '../../../lib/videoValidation.ts';
+import {cutTooLarge,cutList,inspectCutClip,makeCelCut,type CutClip} from '../studio/celCut.ts';
 import {fps} from '../studio/celAnimation.ts';
-import {cutFilePart,planCutFiles,readCutFiles,type CutFiles} from '../studio/celCutProject.ts';
+import {planCutFiles,readCutFiles} from '../studio/celCutProject.ts';
 import {triggerBrowserDownload} from '../../../lib/videoExport.ts';
 
 type Movie=Awaited<ReturnType<typeof makeCelCut>>;
@@ -47,7 +48,7 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
   const [index,setIndex]=useState(0);
   const [voice,setVoice]=useState<Voice>();
   const [result,setResult]=useState<Movie>();
-  const [backup,setBackup]=useState<{plan:CutFiles;part:Awaited<ReturnType<typeof cutFilePart>>;i:number}>();
+  const [backup,setBackup]=useState<Awaited<ReturnType<typeof planCutFiles>>>();
   const [issue,setIssue]=useState('');
   const [notice,setNotice]=useState('');
   const [activity,setActivity]=useState<{value:number;label:string}>();
@@ -102,7 +103,7 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
   function add(files:File[]){
     void run(async(signal,progress)=>{
       if(files.length+n>MAX_VIDEO_SCENES)throw Error('Höchstens '+MAX_VIDEO_SCENES+' Einstellungen je Folge.');
-      if(files.reduce((sum,f)=>sum+f.size,timing?.bytes??0)>=cutLimit)throw Error('Bitte insgesamt weniger als 20 MB auswählen.');
+      if(files.reduce((sum,f)=>sum+f.size,timing?.bytes??0)>MAX_VIDEO_EXPORT_BYTES)throw Error(cutTooLarge);
       const next=clips.slice();
       for(const [i,file] of files.slice().sort((a,b)=>filenameOrder.compare(a.name,b.name)).entries()){
         progress(Math.floor(100*i/files.length),'Clip '+(i+1)+' von '+files.length+' prüfen');
@@ -137,7 +138,7 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
   }
   function record(file:File){
     if(!current||locked)return;
-    if(file.size<44||file.size>=cutLimit){setIssue('Bitte eine Sprachaufnahme unter 20 MB wählen.');return;}
+    if(file.size<44||file.size>MAX_VIDEO_EXPORT_BYTES){setIssue('Bitte eine lesbare WAV- oder M4A-Aufnahme bis '+MAX_VIDEO_EXPORT_BYTES/1048576+' MiB wählen.');return;}
     change(clips,index,{file,start:current});
   }
   function finish(){
@@ -148,22 +149,23 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
       setResult(ready);
     });
   }
-  function prepare(i=0){
+  function prepare(){
     void run(async(signal,progress)=>{
       progress(10,'Schnittliste sichern');
       const take=voice?{file:voice.file,at:clips.indexOf(voice.start)}:undefined;
-      const plan=backup?.plan??await planCutFiles(clips,take,signal);
-      progress(60,'Paket '+(i+1)+' von '+plan.count+' vorbereiten');
-      const part=await cutFilePart(plan,i,signal);
+      const project=await planCutFiles(clips,take,signal);
       signal.throwIfAborted();
-      setBackup({plan,part,i});
+      setBackup(project);
     });
   }
-  function restore(files:File[]|'cut'|'flight'){
+  function restore(files:File[]|'cut'|'flight'|'night'){
     if(n||!files.length)return;
     void run(async(signal,progress)=>{
       let parts:File[];
-      if(files==='flight'){
+      if(files==='night'){
+        progress(1,'Abend und Nacht laden');
+        parts=[await readCraneSample('night',signal)];
+      }else if(files==='flight'){
         progress(1,'Schnitt mit Ton laden · Teil 1 von 2');
         const first=await readCraneSample('part1',signal);
         progress(6,'Schnitt mit Ton laden · Teil 2 von 2');
@@ -172,7 +174,7 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
         progress(1,'Stummen Schnitt laden');
         parts=[await readCraneSample('cut',signal)];
       }else parts=files;
-      progress(10,'Projektteile und Ton prüfen');
+      progress(10,'Schnittprojekt und Ton prüfen');
       const loaded=await readCutFiles(parts,signal);
       signal.throwIfAborted();
       const take=loaded.voice;
@@ -180,7 +182,7 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
       setNotice('Schnittprojekt mit '+loaded.clips.length+' Einstellungen geöffnet.');
     });
   }
-  return <details ref={target} className="min-w-0 rounded-2xl border border-white/10 bg-[#151925] px-4 text-sm text-slate-200 [overflow-wrap:anywhere]">
+  return <details ref={target} className="min-w-0 scroll-mt-20 rounded-2xl border border-white/10 bg-[#151925] px-4 text-sm text-slate-200 [overflow-wrap:anywhere]">
     <summary className="flex min-h-16 cursor-pointer items-center gap-3 py-3">
       <Clapperboard size={22} className="shrink-0 text-[#ffc2a6]" aria-hidden="true"/>
       <span className="grow">
@@ -190,8 +192,24 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
       <span aria-hidden="true" className="text-lg text-slate-400">⌄</span>
     </summary>
     <div className="space-y-3 border-t border-white/10 pb-4 pt-3">
+      {!n&&hasNightCut()&&<section aria-label="Abend und Nacht" className="overflow-hidden rounded-xl border border-white/10 bg-[#211f32]">
+        <video playsInline controls preload="none" poster={nightFolder+'Nacht.jpg'} src={nightFilm}
+          aria-label="Nao · Abend und Nacht" className="aspect-video w-full bg-black object-contain"/>
+        <div className="space-y-2 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-base font-semibold leading-5 text-white">Abend und Nacht</h3>
+            <span className="shrink-0 text-xs tabular-nums text-[#ffc2a6]">25 s · Full HD</span>
+          </div>
+          <p className="text-xs leading-5 text-slate-300">Zwei Fassungen von Naos Sprung. Vergleiche die Regie bei Abendlicht und im Mondschein.</p>
+          <button type="button" className={primary} disabled={locked} onClick={()=>restore('night')}>9 Einstellungen öffnen</button>
+          <div className="flex flex-wrap justify-between gap-x-3 text-xs text-[#ffceba]">
+            <a className="inline-flex min-h-11 items-center underline underline-offset-4" href={nightFilm} download>MP4 · 26,70 MB</a>
+            <a className="inline-flex min-h-11 items-center underline underline-offset-4" href={nightFolder+nightFile} download>Projekt · 26,29 MB</a>
+          </div>
+        </div>
+      </section>}
       <p className="text-xs leading-5 text-slate-300">Lade deine stummen ZERO-Zeichenfolgen in Dateinamen-Reihenfolge. Acht Clips zu je zehn Sekunden ergeben eine Folge von 80 Sekunden. Die Bilder werden ohne erneutes Kodieren verbunden.</p>
-      <p className="text-xs leading-5 text-slate-400">Bis zu {MAX_VIDEO_SCENES} H.264-Clips mit je höchstens 10 Sekunden, 24 Bildern/s und einheitlichem Format in 720p oder 1080p. Die MP4 muss unter 20 MB bleiben. Nur lokal. Sichere die Originale und den fertigen Film vor dem Neuladen.</p>
+      <p className="text-xs leading-5 text-slate-400">Bis zu {MAX_VIDEO_SCENES} H.264-Clips mit je höchstens 10 Sekunden, 24 Bildern/s und einheitlichem Format in 720p oder 1080p. Schnitt und Export laufen lokal auf deinem Gerät. Sichere die Originale und den fertigen Film vor dem Neuladen.</p>
       {!n&&hasFlightSample()&&<div className="space-y-2 rounded-xl bg-black/20 p-3">
         <p className="font-semibold text-[#ffc2a6]">Der letzte Papierkranich · 16 Sekunden</p>
         <p className="text-xs leading-5 text-slate-300">6 Clips mit 63 Geräuschen. Beide Teile werden nacheinander geladen · 16,00 MB und 6,59 MB.</p>
@@ -204,7 +222,7 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
       <Pick text={n?'Weitere Clips':'Clips wählen'} locked={locked||max} onFiles={add}/>
       {!n&&<label className={control+' relative flex items-center justify-center focus-within:ring-2 focus-within:ring-white'}>
         Schnittprojekt öffnen
-        <input type="file" accept=".json,application/json" multiple disabled={locked} className="absolute inset-0 w-full cursor-pointer opacity-0"
+        <input type="file" multiple disabled={locked} className="absolute inset-0 w-full cursor-pointer opacity-0"
           onChange={e=>{const files=Array.from(e.target.files??[]);e.target.value='';restore(files);}}/>
       </label>}
       {latest&&<button type="button" className={control+' w-full'} disabled={locked||max} onClick={()=>{
@@ -235,7 +253,7 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
         </div>
         <div className="space-y-2 border-t border-white/10 pt-3">
           <strong className="block text-white">Eigene Stimme hinzufügen</strong>
-          <p className="text-xs leading-5 text-slate-400">Optional eine WAV- oder M4A-Aufnahme unter 20 MB. Sie beginnt mit der gewählten Einstellung. Mit Ton sind bis zu {MAX_SPOKEN_FRAME_SECONDS} Sekunden möglich.</p>
+          <p className="text-xs leading-5 text-slate-400">Optional kannst du eine WAV- oder M4A-Aufnahme hinzufügen. Sie beginnt mit der gewählten Einstellung. Mit Ton sind bis zu {MAX_SPOKEN_FRAME_SECONDS} Sekunden möglich.</p>
           <Pick text={voice?'Aufnahme wechseln':'Sprachaufnahme wählen'} locked={locked||timing.seconds>MAX_SPOKEN_FRAME_SECONDS} voice onFiles={files=>record(files[0])}/>
           {voice&&<>
             <p className="text-xs">{voice.file.name}</p>
@@ -262,18 +280,14 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
       {result&&!activity&&<div className="space-y-2 border-t border-white/10 pt-3">
         <p className="text-xs text-emerald-100">Alle H.264-Bilddaten stimmen mit den Originalen überein.</p>
         {showResult(result)}
-        <p className="pt-2 text-xs leading-5 text-slate-300">Zum Weiterschneiden alle Teile in „Dateien“ sichern. Sie enthalten die Originalclips, die Reihenfolge, die gesetzten Geräusche und deine gewählte Tonaufnahme. Beim nächsten Öffnen unter „Schnittprojekt öffnen“ gemeinsam auswählen.</p>
+        <p className="pt-2 text-xs leading-5 text-slate-300">Sichere Originalclips, Schnitt, Geräusche und Aufnahme als eine .zero-Datei. Ältere JSON-Projekte öffnest du wie bisher mit allen Teilen zusammen.</p>
         {!backup?<button type="button" className={control+' w-full'} disabled={locked} onClick={()=>prepare()}>Schnittprojekt vorbereiten</button>:<>
           <button type="button" className={control+' w-full'} disabled={locked} onClick={()=>{
             try{
-              const status=triggerBrowserDownload(backup.part.blob,backup.part.name);
-              setIssue('');setNotice(status==='opened'?'Im neuen Tab geöffnet.':'Download von Teil '+(backup.i+1)+' angefordert.');
+              const status=triggerBrowserDownload(backup.blob,backup.name);
+              setIssue('');setNotice(status==='opened'?'Im neuen Tab geöffnet.':'Download des Schnittprojekts angefordert.');
             }catch{setIssue('Bitte den Download erneut versuchen.');}
-          }}>Schnittteil {backup.i+1} von {backup.plan.count} laden · {number(backup.part.blob.size/1e6)} MB</button>
-          {backup.plan.count>1&&<div className="grid grid-cols-2 gap-2">
-            <button type="button" className={control} disabled={locked||!backup.i} onClick={()=>prepare(backup.i-1)}>Voriger Schnittteil</button>
-            <button type="button" className={control} disabled={locked||backup.i+1>=backup.plan.count} onClick={()=>prepare(backup.i+1)}>Nächster Schnittteil</button>
-          </div>}
+          }}>Schnittprojekt laden · {number(backup.blob.size/1e6)} MB</button>
         </>}
       </div>}
     </div>

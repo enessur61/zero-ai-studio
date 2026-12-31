@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { MAX_VIDEO_EXPORT_BYTES } from '../lib/videoValidation.ts';
 import assert from 'node:assert/strict';
 import {captionChanges} from '../src/zero/studio/captionChanges.ts';
 import {compareCaptionImages,inspectCaptionCopy,stripWidth as width,stripHeight as height} from '../src/zero/studio/compareCaptions.ts';
@@ -51,7 +52,9 @@ test('indeterminate source strips abstain, missing or truncated frames stop the 
 test('reject the same file, ineligible copies, malformed times and cancellation before decoding',async()=>{
   const a=new Blob(['master'],{type:'video/mp4'}),b=new Blob(['copy'],{type:'video/mp4'});
   const ac=new AbortController();
-  for(const blob of [a,new Blob(),new Blob(['demo'],{type:'video/webm'}),new Blob([new Uint8Array(20000000)],{type:b.type})]){
+  const oversize=new Blob(['oversize'],{type:b.type});
+  Object.defineProperty(oversize,'size',{value:MAX_VIDEO_EXPORT_BYTES+1});
+  for(const blob of [a,new Blob(),new Blob(['demo'],{type:'video/webm'}),oversize]){
     await assert.rejects(inspectCaptionCopy(a,blob,srt,20,ac.signal),/Bildprobe/);
   }
   await assert.rejects(inspectCaptionCopy(a,b,'bad',20,ac.signal),/Bildprobe/);

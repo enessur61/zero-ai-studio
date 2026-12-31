@@ -1,5 +1,6 @@
 import type {EncodedPacket,InputVideoTrack,StreamTargetChunk} from 'mediabunny';
 import {MAX_VIDEO_DURATION_SEC,MAX_VIDEO_SCENES} from '../../../server/filmLimits.ts';
+import {MAX_VIDEO_EXPORT_BYTES,isVideoByteCount} from '../../../lib/videoValidation.ts';
 import {inspectMp4Tracks} from '../../../lib/mp4Tracks.ts';
 import {assertMp4TimelineMatches,inspectMp4Timeline} from '../../../lib/mp4Timeline.ts';
 import {createVideoChunkSink} from '../../../lib/videoChunkSink.ts';
@@ -8,10 +9,9 @@ import {fps,frameLimit} from './celAnimation.ts';
 import {bitrate,checkCutAudio,freshCutMix,voiceForCut} from './celCutAudio.ts';
 import {overlaySounds,soundTimeline,type SoundCue} from './celFoley.ts';
 
-export const cutLimit=20_000_000;
 const mismatch='Die Clips brauchen dasselbe Bildformat und dieselbe H.264-Konfiguration. Am besten alle auf demselben Gerät mit gleicher Auflösung exportieren.';
 const missing='Bitte eine stumme H.264-MP4 mit 24 Bildern pro Sekunde und höchstens zehn Sekunden wählen.';
-const tooBig='Die Folge erreicht 20 MB. Teile sie in kürzere Abschnitte. ZERO verändert die Bildqualität nicht.';
+export const cutTooLarge='Die Folge überschreitet die Speichergrenze des Browser-Renderers von '+MAX_VIDEO_EXPORT_BYTES/1048576+' MiB. Die Originale bleiben unverändert.';
 const failed='Die Bildfolge konnte nicht vollständig und unverändert bestätigt werden.';
 type Progress=(value:number,label:string)=>void;
 export type CutClip={file:File;frames:number;width:number;height:number;setup:string;sounds?:readonly SoundCue[]};
@@ -30,7 +30,7 @@ export function cutList(clips:readonly CutClip[]){
     bytes+=clip.file.size;
   }
   if(frames>MAX_VIDEO_DURATION_SEC*fps)throw Error('Die Folge ist länger als 20 Minuten.');
-  if(bytes>=cutLimit)throw Error(tooBig);
+  if(bytes>MAX_VIDEO_EXPORT_BYTES)throw Error(cutTooLarge);
   const effects=soundTimeline(clips).length;
   return {starts,frames,seconds:frames/fps,bytes,width,height,effects};
 }
@@ -67,7 +67,7 @@ function timed(packet:EncodedPacket,index:number){
 
 export async function inspectCutClip(file:File,signal:AbortSignal):Promise<CutClip>{
   signal.throwIfAborted();
-  if(!file.size||file.size>=cutLimit)throw Error(tooBig);
+  if(!isVideoByteCount(file.size))throw Error(file.size>MAX_VIDEO_EXPORT_BYTES?cutTooLarge:missing);
   const tracks=await inspectMp4Tracks(file,signal);
   if(tracks.hasAudioTrack||tracks.hasAudioSamples)throw Error('Dieser Clip hat bereits Ton. Wähle eine stumme MP4, damit keine Spur verloren geht.');
   const timeline=await inspectMp4Timeline(file,signal);
@@ -125,7 +125,7 @@ async function mux(clips:readonly CutClip[],frames:number,mix:AudioBuffer|undefi
     output=new Output({format:new Mp4OutputFormat({fastStart:'reserve'}),target:new StreamTarget(new WritableStream({
       write:async(chunk:StreamTargetChunk)=>{
         signal.throwIfAborted();
-        if(chunk.position+chunk.data.length>=cutLimit)throw Error(tooBig);
+        if(chunk.position+chunk.data.length>MAX_VIDEO_EXPORT_BYTES)throw Error(cutTooLarge);
         await target.write(chunk);
       },
     }))});
@@ -150,7 +150,7 @@ async function mux(clips:readonly CutClip[],frames:number,mix:AudioBuffer|undefi
 export async function verifyCut(movie:Blob,clips:readonly CutClip[],mix:AudioBuffer|undefined,signal:AbortSignal,progress:Progress){
   const {frames,width,height,seconds}=cutList(clips);
   signal.throwIfAborted();
-  if(!movie.size||movie.size>=cutLimit)throw Error(tooBig);
+  if(!isVideoByteCount(movie.size))throw Error(movie.size>MAX_VIDEO_EXPORT_BYTES?cutTooLarge:failed);
   const tracks=await inspectMp4Tracks(movie,signal);
   const timeline=await inspectMp4Timeline(movie,signal);
   assertMp4TimelineMatches(timeline,seconds,Boolean(mix));

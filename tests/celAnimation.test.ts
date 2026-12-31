@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {checkLayers,distributeExposures,drawingHeader,exposurePlan,openDrawing,paintLayer} from '../src/zero/studio/celAnimation.ts';
 import {drawingMatches} from '../src/zero/studio/celMovie.ts';
 import {writeGraphicFrames} from '../src/zero/studio/dataFilmFrames.ts';
-import {planCelArchive,celArchivePart,readCelArchive} from '../src/zero/studio/celProject.ts';
+import {createHash} from 'node:crypto';
+import {planCelArchive,readCelArchive} from '../src/zero/studio/celProject.ts';
 
 test('reviewing the timing of a shot uses bounded thumbnails at normal, half and quarter speed',async()=>{
   const {previewFrame,reviewSize,makePencilTest}=await import('../src/zero/studio/pencilTest.ts');
@@ -95,15 +96,37 @@ test('a project reopens the same files after a reload and rejects altered conten
   const sheet={drawings:[{file:layer,frames:1},{file:art,frames:3}],background:paint,wide:true,hd:false,repetitions:6};
   const live=new AbortController().signal;
   const archive=await planCelArchive(sheet,live);
-  const part=await celArchivePart(archive,0,live);
-  const file=new File([part.blob],part.name);
+  const file=new File([archive.blob],archive.name);
+  assert.match(file.name,/\.zero$/);
   const next=await readCelArchive([file],live);
   assert.equal((await planCelArchive(next,live)).id,archive.id);
   assert.deepEqual(next.drawings.map(d=>[d.file.name,d.frames]),[['A-2.png',1],['Z10.png',3]]);
   assert.equal(next.background?.name,'Schnee.png');
   assert.deepEqual(Buffer.from(await next.drawings[0].file.arrayBuffer()),tiny);
+  const raw=Buffer.from(await file.arrayBuffer());
+  const offset='ZERO1\n'.length+64;
+  assert.equal(raw.subarray(0,offset).toString(),'ZERO1\n'+archive.id);
+  const {version,meta,parts}=JSON.parse(raw.subarray(offset+4,offset+4+raw.readUInt32BE(offset)).toString());
+  for(const at of [0,20,offset,offset+20,raw.length-1]){
+    const broken=Buffer.from(raw);broken[at]^=1;
+    await assert.rejects(readCelArchive([new File([broken],archive.name)],live));
+  }
+  for(const data of [[raw,'extra'],[raw.subarray(0,raw.length-1)]]){
+    await assert.rejects(readCelArchive([new File(data,archive.name)],live));
+  }
+  // Old JSON projects bind the ordering of all parts to their digest.
+  const entries=(rows:object[])=>rows.map(row=>({...row,data:tiny.toString('base64')}));
+  const single={version,meta,index:0,count:1,id:archive.id,entries:entries(parts[0])};
+  assert.equal((await readCelArchive([new File([JSON.stringify(single)],'old.json')],live)).background?.name,'Schnee.png');
+  const split=[parts[0].slice(0,2),parts[0].slice(2)];
+  const id=createHash('sha256').update(JSON.stringify({version,meta,parts:split})).digest('hex');
+  const old=split.map((group,index)=>new File([JSON.stringify({version,meta,index,count:2,id,entries:entries(group)})],index+'.json'));
+  assert.deepEqual((await readCelArchive([old[1],old[0]],live)).drawings.map(d=>d.frames),[1,3]);
+  await assert.rejects(readCelArchive([old[0]],live));
+  await assert.rejects(readCelArchive([old[0],old[0]],live));
+  await assert.rejects(readCelArchive([old[0],file],live));
   const changed=async(change:(x:ReturnType<typeof JSON.parse>)=>void)=>{
-    const obj=JSON.parse(await file.text());
+    const obj=structuredClone(single);
     change(obj);
     await assert.rejects(readCelArchive([new File([JSON.stringify(obj)],'x.json')],live));
   };
@@ -116,10 +139,10 @@ test('a project reopens the same files after a reload and rejects altered conten
   await changed(x=>{x.index=1;});
   await assert.rejects(readCelArchive([file,file],live));
   await assert.rejects(readCelArchive([file],AbortSignal.abort()),{name:'AbortError'});
-  await assert.rejects(celArchivePart(archive,0,AbortSignal.abort()),{name:'AbortError'});
+  await assert.rejects(planCelArchive(sheet,AbortSignal.abort()),{name:'AbortError'});
 });
 
-test('large layers use separate decimal sub-20-MB project parts, in any selection order',async()=>{
+test('large layers retain their original bytes in a single native project over 20 MB',async()=>{
   // Metadata-size fixture. The real browser import also decodes every layer
   // before making the restored project available.
   const tiny=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
@@ -128,20 +151,12 @@ test('large layers use separate decimal sub-20-MB project parts, in any selectio
   bytes.set([116,69,88,116],4);
   const big=(name:string)=>new File([tiny.subarray(0,33),bytes,tiny.subarray(33)],name,{type:'image/png'});
   const live=new AbortController().signal;
-  const sheet={drawings:[{file:big('a.png'),frames:3},{file:big('b.png'),frames:2}],wide:false,hd:true,repetitions:1};
+  const sheet={drawings:[{file:big('a.png'),frames:3},{file:big('b.png'),frames:2},{file:big('c.png'),frames:1}],wide:false,hd:true,repetitions:1};
   const set=await planCelArchive(sheet,live);
-  assert.equal(set.parts.length,2);
-  const files:File[]=[];
-  for(const i of [1,0]){
-    const {blob,name}=await celArchivePart(set,i,live);
-    assert.ok(blob.size<20_000_000&&blob.size>10_000_000);
-    files.push(new File([blob],name));
-  }
-  await assert.rejects(readCelArchive([files[0]],live));
-  await assert.rejects(readCelArchive([files[1],files[1]],live));
-  const restored=await readCelArchive(files,live);
-  assert.deepEqual(restored.drawings.map(d=>d.file.name),['a.png','b.png']);
-  const another=await planCelArchive({...sheet,wide:true},live);
-  const different=await celArchivePart(another,0,live);
-  await assert.rejects(readCelArchive([files[0],new File([different.blob],different.name)],live));
+  assert.ok(set.blob.size>20_000_000&&set.blob.size<23_000_000);
+  const file=new File([set.blob],set.name);
+  const restored=await readCelArchive([file],live);
+  assert.deepEqual(restored.drawings.map(d=>d.file.name),['a.png','b.png','c.png']);
+  assert.equal((await planCelArchive(restored,live)).id,set.id);
+  await assert.rejects(readCelArchive([new File([file.slice(0,-1)],file.name)],live));
 });

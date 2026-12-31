@@ -1,6 +1,12 @@
 /** Shared hard ceiling for one final video artifact, including every validation and handoff stage. */
 export const MAX_VIDEO_EXPORT_BYTES = 220 * 1024 * 1024;
 
+/** Interactive Studio playback, previews and saved example metadata use
+ * the same budget as the browser renderer, regardless of chat attachments. */
+export function isVideoByteCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= MAX_VIDEO_EXPORT_BYTES;
+}
+
 export function throwIfVideoAborted(signal?: AbortSignal): void {
   if (!signal?.aborted) return;
   if (signal.reason instanceof Error) throw signal.reason;
