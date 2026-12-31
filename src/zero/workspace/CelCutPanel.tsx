@@ -3,7 +3,7 @@ import {Clapperboard} from 'lucide-react';
 import {CelVideoPlayer} from './CelVideoPlayer.tsx';
 import {CelSoundPanel} from './CelSoundPanel.tsx';
 import type {SoundCue} from '../studio/celFoley.ts';
-import {hasCraneSample,readCraneSample} from './craneSample.ts';
+import {hasCraneSample,hasFlightSample,readCraneSample} from './craneSample.ts';
 import {MAX_VIDEO_SCENES} from '../../../server/filmLimits.ts';
 import {MAX_SPOKEN_FRAME_SECONDS} from '../evolution/exportReadiness.ts';
 import {cutLimit,cutList,inspectCutClip,makeCelCut,type CutClip} from '../studio/celCut.ts';
@@ -146,11 +146,19 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
       setBackup({plan,part,i});
     });
   }
-  function restore(files:File[]|'cut'){
+  function restore(files:File[]|'cut'|'flight'){
     if(n||!files.length)return;
     void run(async(signal,progress)=>{
-      if(files==='cut')progress(1,'Schnitt laden');
-      const parts=files==='cut'?[await readCraneSample('cut',signal)]:files;
+      let parts:File[];
+      if(files==='flight'){
+        progress(1,'Schnitt mit Ton laden · Teil 1 von 2');
+        const first=await readCraneSample('part1',signal);
+        progress(6,'Schnitt mit Ton laden · Teil 2 von 2');
+        parts=[first,await readCraneSample('part2',signal)];
+      }else if(files==='cut'){
+        progress(1,'Stummen Schnitt laden');
+        parts=[await readCraneSample('cut',signal)];
+      }else parts=files;
       progress(10,'Projektteile und Ton prüfen');
       const loaded=await readCutFiles(parts,signal);
       signal.throwIfAborted();
@@ -171,7 +179,12 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
     <div className="space-y-3 border-t border-white/10 pb-4 pt-3">
       <p className="text-xs leading-5 text-slate-300">Lade deine stummen ZERO-Zeichenfolgen in Dateinamen-Reihenfolge. Acht Clips zu je zehn Sekunden ergeben eine Folge von 80 Sekunden. Die Bilder werden ohne erneutes Kodieren verbunden.</p>
       <p className="text-xs leading-5 text-slate-400">Bis zu {MAX_VIDEO_SCENES} H.264-Clips mit je höchstens 10 Sekunden, 24 Bildern/s und einheitlichem Format in 720p oder 1080p. Die MP4 muss unter 20 MB bleiben. Nur lokal. Sichere die Originale und den fertigen Film vor dem Neuladen.</p>
-      {!n&&hasCraneSample()&&<button type="button" className={primary} disabled={locked} onClick={()=>restore('cut')}>
+      {!n&&hasFlightSample()&&<div className="space-y-2 rounded-xl bg-black/20 p-3">
+        <p className="font-semibold text-[#ffc2a6]">Der letzte Papierkranich · 16 Sekunden</p>
+        <p className="text-xs leading-5 text-slate-300">6 Clips mit 63 Geräuschen. Beide Teile werden nacheinander geladen · 16,00 MB und 6,59 MB.</p>
+        <button type="button" className={primary} disabled={locked} onClick={()=>restore('flight')}>Sprung mit Geräuschen öffnen</button>
+      </div>}
+      {!n&&hasCraneSample()&&<button type="button" className={hasFlightSample()?control+' w-full':primary} disabled={locked} onClick={()=>restore('cut')}>
         Papierkranich im Schnitt öffnen · 13,96 MB
       </button>}
       <Pick text={n?'Weitere Clips':'Clips wählen'} locked={locked||max} onFiles={add}/>

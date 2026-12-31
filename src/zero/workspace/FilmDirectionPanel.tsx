@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import { craneFolder,hasCraneSample } from './craneSample.ts';
+import { craneFolder,flightFolder,hasCraneSample,hasFlightSample } from './craneSample.ts';
 import { ArrowDown, ArrowLeft, ArrowRight, Download, MoveUpRight } from 'lucide-react';
 import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
 import { directionDocument, filmStyleNames, planFilmDirection, type FilmDirectionPlan } from '../compiler/cinematicShots.ts';
@@ -80,8 +80,10 @@ function Harbor(){
   </svg>;
 }
 
-function CranePlayer(){
-  const url=craneFolder+'Der-letzte-Papierkranich.mp4';
+function CranePlayer({flight}:{flight:boolean}){
+  const url=flight?flightFolder+'Der-letzte-Papierkranich-mit-Ton.mp4':craneFolder+'Der-letzte-Papierkranich.mp4';
+  const scenes:[string,number][]=[['Kranich',0],['Nao',4]];
+  if(flight)scenes.push(['Lauf',10],['Sprung',12.5]);
   const video=useRef<HTMLVideoElement>(null);
   const target=useRef<number|null>(null);
   const [issue,setIssue]=useState(false);
@@ -101,19 +103,20 @@ function CranePlayer(){
     void player.play().catch(e=>{if(e?.name!=='AbortError'&&video.current===player)setIssue(true);});
   }
   return <>
-    <video ref={video} key={take} controls playsInline muted preload="none" className="aspect-video w-full bg-black object-contain"
-      poster={craneFolder+'Nao.jpg'} aria-label="Der letzte Papierkranich · Filmprobe ohne Ton"
+    <video ref={video} key={take} controls playsInline muted={!flight} preload="none" className="aspect-video w-full bg-black object-contain"
+      poster={flight?flightFolder+'Sprung.jpg':craneFolder+'Nao.jpg'}
+      aria-label={'Der letzte Papierkranich · Filmprobe '+(flight?'mit Ton':'ohne Ton')}
       src={url} onLoadedMetadata={seek} onError={()=>setIssue(true)} onPlaying={()=>setIssue(false)}/>
     <div className="flex flex-wrap gap-2 px-4 pt-3">
       {issue?<button type="button" className="min-h-11 w-full rounded-lg border border-white/25 text-sm text-amber-100"
         onClick={()=>{target.current=null;setIssue(false);setTake(v=>v+1);}}>Filmprobe erneut laden</button>:
-        ([['Kranich',0],['Nao',4]] as const).map(([label,start])=>
+        scenes.map(([label,start])=>
           <button type="button" key={label} onClick={()=>show(start)}
             className="min-h-11 grow rounded-lg bg-white/[.07] px-3 text-xs font-medium text-slate-100">
-            {label} · ab {start} s
+            {label} · ab {String(start).replace('.',',')} s
           </button>)}
-      <a href={url} download="ZERO-Der-letzte-Papierkranich.mp4" className="inline-flex min-h-11 items-center gap-1 px-2 text-xs text-[#ffc2a6]">
-        <Download size={15}/> 10,47 MB
+      <a href={url} download={flight?'ZERO-Papierkranich-mit-Ton.mp4':'ZERO-Der-letzte-Papierkranich.mp4'} className="inline-flex min-h-11 items-center gap-1 px-2 text-xs text-[#ffc2a6]">
+        <Download size={15}/> {flight?'17,21 MB':'10,47 MB'}
       </a>
     </div>
   </>;
@@ -121,16 +124,24 @@ function CranePlayer(){
 
 export function AnimeBrief({busy,confirm,onLoad,onWrite}:{busy:boolean;confirm:boolean;onLoad:()=>boolean;onWrite:()=>void}){
   const [ask,setAsk]=useState(false);
-  const sample=hasCraneSample();
+  const sample=hasCraneSample(),extended=hasFlightSample();
+  const [silent,setSilent]=useState(false);
+  const flight=extended&&!silent;
   return <section aria-label="Anime-Regie" className="overflow-hidden rounded-2xl border border-white/10 bg-[#151827]">
-    {sample?<CranePlayer/>:<Harbor/>}
+    {sample?<CranePlayer key={flight?'mix':'silent'} flight={flight}/>:<Harbor/>}
     <div className="p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-[.15em] text-[#ffb19a]">
-        <span>Japanischer Anime</span><span className="text-slate-400">{sample?'Filmprobe · 10 s':'Regieentwurf'}</span>
+        <span>Japanischer Anime</span><span className="text-slate-400">{flight?'16 s · Mit Ton':sample?'Filmprobe · 10 s':'Regieentwurf'}</span>
       </div>
       <h2 className="mt-1 text-[23px] font-semibold leading-tight tracking-tight text-white">Der letzte Papierkranich</h2>
-      <p className="mt-2 text-sm leading-5 text-slate-300">Nao entdeckt auf einem Papierflügel die Adresse eines Hauses, das gerade im Wasser versinkt.</p>
-      <p className="mt-2 text-xs leading-5 text-slate-400">{sample&&<>Probe aus 112 eigens gestalteten Zeichnungen · Full HD · 24 Bilder/s · ohne Ton<br/>Regieplan · </>}8 Einstellungen · 80 Sekunden · 16:9 · Dialog auf Deutsch</p>
+      <p className="mt-2 text-sm leading-5 text-slate-300">{flight?'Als das letzte Licht am anderen Ufer erlischt, fliegt der Kranich mit Naos Posttasche davon. Sie setzt zum Sprung an.':'Nao entdeckt auf einem Papierflügel die Adresse eines Hauses, das gerade im Wasser versinkt.'}</p>
+      <p className="mt-2 text-xs leading-5 text-slate-400">{sample&&<>{flight?'256 Zeichnungen · 63 Geräusche':'112 Zeichnungen · ohne Ton'} · Full HD · 24 Bilder/s<br/>Regieplan · </>}8 Einstellungen · 80 Sekunden · 16:9 · Dialog auf Deutsch</p>
+      {extended&&<div className="flex flex-wrap items-center justify-between gap-x-3 text-xs text-[#ffc2a6]">
+        <button type="button" className="min-h-11 text-left underline underline-offset-4" onClick={()=>setSilent(value=>!value)}>
+          {flight?'Stumme Fassung zeigen · 10 s':'Fassung mit Ton zeigen · 16 s'}
+        </button>
+        <a href={flightFolder+'index.html'} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-1">Film und Dateien <MoveUpRight size={14}/></a>
+      </div>}
       {ask&&confirm?<div className="mt-4 rounded-xl bg-black/20 p-3 text-sm text-slate-100">
         <p>Aktuelle Eingabe durch den Anime-Entwurf ersetzen? Sichere deinen eigenen Text vorher unter „Meine Filmentwürfe“.</p>
         <div className="flex flex-wrap gap-3">

@@ -7,7 +7,7 @@ import { celArchivePart,planCelArchive,readCelArchive,type CelArchive } from '..
 import { CelCutPanel } from './CelCutPanel.tsx';
 import { CelVideoPlayer } from './CelVideoPlayer.tsx';
 import { PencilTest } from './PencilTest.tsx';
-import { craneFolder,hasCraneSample,readCraneSample } from './craneSample.ts';
+import { drawingSamples,hasCraneSample,readCraneSample,type DrawingSample } from './craneSample.ts';
 
 type Movie=Awaited<ReturnType<typeof makeCelMovie>>;
 const control='min-h-11 rounded-lg border border-white/15 bg-white/[.04] px-2 py-2 text-xs font-medium text-slate-100 disabled:opacity-40';
@@ -139,7 +139,7 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
     }catch(e){if(!token.signal.aborted)setIssue(describe(e));}
     finally{if(active.current===token)active.current=null;setActivity(undefined);}
   }
-  async function project(files?:File[]|'wing'|'look',index=0){
+  async function project(files?:File[]|DrawingSample,index=0){
     if(active.current||disabled||cutBusy)return;
     const token=new AbortController();
     active.current=token;
@@ -206,13 +206,13 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
       {hasCraneSample()&&!n&&!background&&<div className="space-y-2 pb-2">
         <p className="text-sm font-semibold">Zeichnungen aus der Filmprobe öffnen</p>
         <div className="grid grid-cols-2 gap-2">
-          {([['wing','Kranich','52 Zeichnungen','13,87 MB'],['look','Nao','60 Zeichnungen','16,28 MB']] as const).map(([key,title,amount,size])=>
+          {drawingSamples().map(({key,title,frames:count,size,poster})=>
             <button type="button" className="min-w-0 overflow-hidden rounded-xl border border-white/15 bg-white/5 text-left disabled:opacity-40"
               key={key} disabled={locked} onClick={()=>void project(key)} aria-label={title+' als Zeichenprojekt öffnen'}>
-              <img src={craneFolder+title+'.jpg'} alt="" loading="lazy" className="aspect-video w-full object-cover"/>
+              <img src={poster} alt="" loading="lazy" className="aspect-video w-full object-cover"/>
               <span className="block p-2 text-xs">
                 <strong className="mb-1 block text-sm text-[#ffc2a6]">{title}</strong>
-                {amount}<br/>{size}
+                {count} Zeichnungen<br/>{size}
               </span>
             </button>)}
         </div>
