@@ -10,13 +10,13 @@ export const sounds={
   paper:'Papier raschelt',drop:'Wassertropfen',step:'Schritt auf nassem Boden',
   lift:'Luftzug',strap:'Riemen schnappt',land:'Landung auf Metall',
   splash:'Wasser spritzt',switch:'Schalter',water:'Wasser am Ufer',
-  wind:'Wind',rain:'Regen',
+  wind:'Wind',rain:'Regen',rail:'Räder auf Schienen',
 } as const;
 export type SoundKind=keyof typeof sounds;
 export type SoundCue={kind:SoundKind;frame:number;level:number;pan:number};
 export const maxCues=24;
 const invalid='Bitte Geräusch, Bild, Lautstärke und Richtung prüfen.';
-const lens:Record<SoundKind,number>={paper:.58,drop:.44,step:.48,lift:.88,strap:.38,land:1.04,splash:1.33,switch:.18,water:10,wind:10,rain:10};
+const lens:Record<SoundKind,number>={paper:.58,drop:.44,step:.48,lift:.88,strap:.38,land:1.04,splash:1.33,switch:.18,water:10,wind:10,rain:10,rail:10};
 const stride=rate/fps;
 const whole=(v:number,lo:number,hi:number)=>Number.isSafeInteger(v)&&v>=lo&&v<=hi;
 
@@ -137,6 +137,25 @@ export function renderSound(input:SoundCue,frames:number){
       rustle(0,.074,500,7100,.55);strike(0,318,.013,.43);
       strike(.028,1030,.01,.23);rustle(.029,.049,345,6900,.4);
       break;
+    case 'rail':{
+      // Two wheelsets cross each joint. A short steel ring follows the
+      // lower body resonance. The continuous rolling bed needs no samples.
+      let low=0,mid=0,high=0;
+      for(let i=0;i<n;i++){
+        const s=noise(),t=i/rate;
+        low+=(s-low)*.004;mid+=(s-mid)*.023;high+=(s-high)*.094;
+        samples[i]=((mid-low)*1.78+(high-mid)*.21)*(.82+.13*Math.cos(t*9.5)+.1*Math.sin(t*5));
+      }
+      for(let t=0;t<n/rate;t+=.704){
+        for(const offset of [0,.121]){
+          const at=t+offset;
+          strike(at,72,.084,.48,.015);
+          strike(at+.004,438,.023,.12,-.009);
+          rustle(at,.13,135,2380,.65,.002);
+        }
+      }
+      break;
+    }
     case 'water':
       for(let i=0;i<n;i+=Math.round((.09+.34*r())*rate)){
         const start=i/rate;
@@ -159,7 +178,7 @@ export function renderSound(input:SoundCue,frames:number){
       break;
     }
   }
-  const fadeIn=Math.min(kind==='rain'||kind==='wind'||kind==='water'?rate*.09:20,n*.21);
+  const fadeIn=Math.min(kind==='rain'||kind==='wind'||kind==='water'||kind==='rail'?rate*.09:20,n*.21);
   const fadeOut=Math.min(n*.24,rate*.057);
   let peak=0;
   for(let i=0;i<n;i++){

@@ -5,7 +5,7 @@ import {fps} from '../studio/celAnimation.ts';
 import type {CutClip} from '../studio/celCut.ts';
 import {dialogueSrt} from '../studio/celLines.ts';
 import {coats,hairColours,lights} from '../studio/paperPerformance.ts';
-import {breaks,directScript,drafts,rehearsalVoice,lengths,exampleText,framings,lineText,moods,portraits,scriptFromText,
+import {breaks,directScript,drafts,rehearsalVoice,lengths,locations,exampleText,framings,lineText,moods,portraits,scriptFromText,
   type Actor,type Line,type Script} from '../studio/paperDialogue.ts';
 import {dialogueRecording,hasDialogueExample,loadDialogue,openDialogueExample,saveDialogue} from '../studio/paperDialogueProject.ts';
 import {renderDialogue,trimDialogueCache,type DialogueCache} from '../studio/paperDialogueMovie.ts';
@@ -21,6 +21,8 @@ import {loadSeries,orderedEpisodes,saveSeries,type Collection} from '../studio/p
 
 declare const __ZERO_DIALOGUE_EPISODE__:ExampleFile|null;
 const episode=typeof __ZERO_DIALOGUE_EPISODE__==='undefined'?null:__ZERO_DIALOGUE_EPISODE__;
+declare const __ZERO_DIALOGUE_SEQUEL__:ExampleFile|null;
+const sequel=typeof __ZERO_DIALOGUE_SEQUEL__==='undefined'?null:__ZERO_DIALOGUE_SEQUEL__;
 type Film=Awaited<ReturnType<typeof renderDialogue>>;
 type Props={disabled:boolean;deviceResume?:boolean;prepareSpeech?:(progress:(label:string)=>void)=>Promise<void>;onBusy:(busy:boolean)=>void;onCut:(clips?:CutClip[])=>void;showResult:(movie:Film['result'])=>ReactNode};
 const text='text-xs leading-5 text-slate-300';
@@ -153,7 +155,7 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
   const editing=locked||dirty||Boolean(pending);
   useEffect(()=>{
     const reveal=()=>{
-      if((window.location.hash==='#anime-dialog'||!window.location.hash&&window.location.search==='?dialog=40')&&panel.current){
+      if((window.location.hash==='#anime-dialog'||!window.location.hash&&['?dialog=40','?dialog=41'].includes(window.location.search))&&panel.current){
         panel.current.open=true;
         panel.current.scrollIntoView({block:'start'});
       }
@@ -230,6 +232,17 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
       const what=others.length?'Die offene Mappe mit '+(others.length+1)+' Folgen':'Das geöffnete Dialogbuch';
       setPending({...next,question:what+' ersetzen? Sichere deine bisherige Fassung vorher in „Dateien“.'});
     }else update(next.book,0,example,next.others);
+  }
+  function loadBoth(){
+    if(!episode||!sequel)return;
+    const first=episode,second=sequel;
+    void run('Beide Folgen werden geprüft',async(signal,progress)=>{
+      const previous=await loadDialogue(await readExample(first,signal),signal);
+      progress(50,'Zweite Folge prüfen');
+      const current=await loadDialogue(await readExample(second,signal),signal);
+      signal.throwIfAborted();
+      openCollection({book:current,others:[previous]});
+    });
   }
   function saveCollection(){
     void run('Serienmappe vorbereiten',async(signal,progress)=>{
@@ -329,9 +342,13 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
       </button>}
       {!active&&<DialogueMonitor key={index} book={book} plan={plan} index={index} disabled={disabled||dirty||Boolean(pending)} onPlay={play} onTrack={track=>editLine({track})}/>}
       {pristine&&plan.recordings>0&&!dirty&&<p className={text}>„Die zweite Seite“ · Drei archivierte deutsche Sprachaufnahmen mit Jaro und Ida.</p>}
-      {episode&&!dirty&&!pending&&book.credits?.title!=='Das dritte Licht'&&<button type="button" className={button+' w-full text-left'} disabled={editing} onClick={()=>load('episode')}>
+      {episode&&!others.length&&!dirty&&!pending&&book.credits?.title!=='Das dritte Licht'&&<button type="button" className={button+' w-full text-left'} disabled={editing} onClick={()=>load('episode')}>
         <span className="block font-semibold text-[#ffc2a6]">Nachtpost · Das dritte Licht</span>
         <span className="mt-1 block leading-5 text-slate-300">80 s · 22 Einstellungen · Dialogbuch öffnen · 2,33 MB</span>
+      </button>}
+      {episode&&sequel&&!others.length&&!dirty&&!pending&&<button type="button" className={button+' w-full text-left'} disabled={editing} onClick={loadBoth}>
+        <span className="block font-semibold text-[#ffc2a6]">Nachtpost · Post für zwei</span>
+        <span className="mt-1 block leading-5 text-slate-300">Folge 2 im Küstenzug · Beide Folgen öffnen · 4,74 MB</span>
       </button>}
       <div className="space-y-2">
         <label className="block font-semibold text-white">Dein Dialog
@@ -397,10 +414,15 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
             </label>
             <Select label="Dialoglicht" options={lights} value={book.light} choose={light=>update({...book,light})} disabled={editing}/>
           </div>
+          <Select label="Schauplatz der Folge" options={locations} value={book.setting??'quay'}
+            choose={setting=>update({...book,setting:setting==='quay'?undefined:setting})} disabled={editing}/>
           {line.track?.draft&&<p className={text}>Synthetische Probe · eSpeak NG {drafts[line.track.draft.voice]} · {moods[line.track.draft.mood]}</p>}
           {hasRehearsalVoice&&line.track?.draft&&<button type="button" className={button+' w-full'} disabled={editing} onClick={()=>speak(index)}>Zeile neu sprechen</button>}
-          {['paper','harbour','lamp','letter','reply','tear','run','leap'].includes(shot.camera)&&<p className={text}>
-            {shot.camera==='tear'?'Die Kamera folgt dem Blick. Beim Blinzeln löst sich eine Träne.':
+          {['paper','harbour','lamp','letter','reply','tear','run','leap','offer','fold','note','crossing'].includes(shot.camera)&&<p className={text}>
+            {shot.camera==='offer'||shot.camera==='fold'?book.cast[shot.actor].name+' überreicht den Brief an '+book.cast[1-shot.actor].name+'.':
+              shot.camera==='note'?'Der Dialogtext erscheint auf dem aufgeklappten Papier.':
+              shot.camera==='crossing'?'Außenansicht des Küstenzugs. Die Stimme kommt aus dem Off.':
+              shot.camera==='tear'?'Die Kamera folgt dem Blick. Beim Blinzeln löst sich eine Träne.':
               shot.camera==='reply'?'Die Kamera zeigt die zuhörende Figur.':shot.camera==='leap'||shot.camera==='run'?'Die Figur mit Kapuze übernimmt die Bewegung.':'Die Stimme kommt aus dem Off.'}
           </p>}
           <FileButton label={line.track?'Stimme dieser Zeile wechseln':'Stimme für diese Zeile wählen'} disabled={editing} audio choose={voice}/>

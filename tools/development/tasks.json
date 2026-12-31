@@ -170,6 +170,8 @@
         "src/zero/studio/paper/grip.mjs",
         "src/zero/studio/paper/cut.mjs",
         "src/zero/studio/paper/conversation.mjs",
+        "src/zero/studio/paper/letter.mjs",
+        "src/zero/studio/paper/rail.mjs",
         "src/zero/studio/paper/lookout.mjs",
         "src/zero/studio/paper/harbour.mjs",
         "src/zero/studio/paper/waterline.mjs",

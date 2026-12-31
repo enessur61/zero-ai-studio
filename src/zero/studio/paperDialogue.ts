@@ -7,8 +7,9 @@ import {readableLine,type ClipLine} from './celLines.ts';
 import {readSounds,type SoundCue} from './celFoley.ts';
 import {animeSounds,initialAnime,coats,hairColours,expressions,lights,mouthGuide,correctedGuide,readTweaks,type Tweak} from './paperPerformance.ts';
 
+export const locations={quay:'Hafen',train:'Im Küstenzug'};
 export const framings={auto:'Automatisch',pair:'Beide im Bild',reverse:'Über die Schulter',close:'Nahaufnahme',
-  reply:'Reaktion',tear:'Auge · Träne',harbour:'Hafen',lamp:'Signallampe',paper:'Papierkranich',letter:'Brief',run:'Anlauf · 2,5 s',leap:'Sprung · 3,5 s'};
+  reply:'Reaktion',tear:'Auge · Träne',harbour:'Hafen',lamp:'Signallampe',paper:'Papierkranich',letter:'Briefe in der Kiste',offer:'Umschlag überreichen',fold:'Faltbrief weitergeben',note:'Brief lesen',crossing:'Zug auf der Brücke',run:'Anlauf · 2,5 s',leap:'Sprung · 3,5 s'};
 export const lengths={0:'Automatisch',15:'15 Sekunden',30:'30 Sekunden',60:'60 Sekunden',80:'80 Sekunden',120:'120 Sekunden'};
 export const moods={auto:'Aus dem Text',...expressions};
 export const drafts={m3:'M3',f3:'F3',m1:'M1',f1:'F1',m2:'M2',f2:'F2'};
@@ -21,7 +22,7 @@ export type Actor={name:string;voice?:Draft;look:keyof typeof portraits;coat:key
 export type Track={file:File;clock?:Uint8Array;tweaks?:readonly Tweak[];draft?:{voice:Draft;mood:keyof typeof expressions};digest:string;samples:number;mouth:ReturnType<typeof mouthGuide>};
 export type Line={actor:0|1;text:string;camera:keyof typeof framings;mood:keyof typeof moods;pause:keyof typeof breaks;track?:Track};
 export type Credits={title:string;series:string;episode:number;season?:number};
-export type Script={credits?:Credits;target?:keyof typeof lengths;rain?:boolean;cast:[Actor,Actor];lines:Line[];light:keyof typeof lights;hd:boolean;captions:boolean;sound:boolean};
+export type Script={setting?:keyof typeof locations;credits?:Credits;target?:keyof typeof lengths;rain?:boolean;cast:[Actor,Actor];lines:Line[];light:keyof typeof lights;hd:boolean;captions:boolean;sound:boolean};
 export const exampleText='Jaro: Bitte, lass das Licht noch an.\nIda: Wie lange denn?\nJaro: Eine Minute. Ich hab es gleich.';
 const initial:[Actor,Actor]=[
   {name:'Jaro',look:'jacket',coat:'indigo',hair:'auburn'},
@@ -134,9 +135,9 @@ export function readCredits(c:Credits):Credits{
   return {title:c.title,series:c.series,episode:c.episode,...(c.season!==undefined?{season:c.season}:{})};
 }
 export function timingOptions(s:Script){
-  if(s.target!==undefined&&(!Number.isInteger(s.target)||!Object.hasOwn(lengths,s.target))||
+  if(s.setting!==undefined&&!known(locations,s.setting)||s.target!==undefined&&(!Number.isInteger(s.target)||!Object.hasOwn(lengths,s.target))||
     s.rain!==undefined&&typeof s.rain!=='boolean')throw Error(invalidDialogue);
-  return {...(s.target?{target:s.target}:{}),...(s.rain?{rain:true}:{}),
+  return {...(s.setting?{setting:s.setting}:{}),...(s.target?{target:s.target}:{}),...(s.rain?{rain:true}:{}),
     ...(s.credits!==undefined?{credits:readCredits(s.credits)}:{})};
 }
 
@@ -144,12 +145,20 @@ function sceneSounds(s:Script,shot:Shot){
   if(!s.sound)return [];
   const {mood,actor,index,frames,camera}=shot;
   const action=camera==='run'||camera==='leap';
-  const effects:SoundCue[]=action?animeSounds({...initialAnime,shot:camera}):[
-    {kind:'water',frame:0,level:19,pan:-18},{kind:'wind',frame:0,level:13,pan:18},
-  ];
+  const train=camera==='crossing'||s.setting==='train'&&camera!=='lamp'&&camera!=='harbour';
+  const effects:SoundCue[]=action?animeSounds({...initialAnime,shot:camera}):train?[
+    {kind:'rail',frame:0,level:camera==='crossing'?32:15,pan:-12},
+    {kind:'wind',frame:0,level:camera==='crossing'?18:7,pan:22},
+  ]:[{kind:'water',frame:0,level:19,pan:-18},{kind:'wind',frame:0,level:13,pan:18}];
   if(s.rain)effects.push({kind:'rain',frame:0,level:22,pan:-4});
   if(action)return readSounds(effects,frames);
-  if(camera==='paper'||camera==='letter'){
+  if(camera==='offer'||camera==='fold'){
+    for(const [t,pan] of [[.17,-40],[.49,0],[.73,37]]){
+      effects.push({kind:'paper',frame:Math.round((frames-1)*t),level:pan?18:32,pan:actor&&pan?-pan:pan});
+    }
+  }else if(camera==='note'){
+    effects.push({kind:'paper',frame:Math.round((frames-1)*.18),level:34,pan:17});
+  }else if(camera==='paper'||camera==='letter'){
     effects.push({kind:'paper',frame:Math.round((frames-1)*(camera==='letter'?.23:.43)),level:41,pan:12});
   }else if(camera==='lamp'||camera==='harbour'){
     if(mood!=='relief')for(let cycle=0;cycle<frames;cycle+=64){
@@ -196,7 +205,7 @@ export function directScript(s:Script){
       bytes+=track.file.size;recordings++;
     }
     const min=lineFrames(text,track?.samples??0,pause);
-    const frames=camera==='run'?60:camera==='leap'?84:min;
+    const frames=camera==='run'?60:camera==='leap'?84:camera==='offer'||camera==='fold'||camera==='note'?Math.max(48,min):min;
     if(min>frames)throw Error('Zeile '+(index+1)+' ist zu lang für '+framings[camera]+'. Wähle einen kürzeren Satz oder eine andere Kamera.');
     if(['run','leap','paper'].includes(camera)&&!s.cast.some(a=>a.look==='hood')){
       throw Error('Für die Kurierszene braucht eine Figur die Kapuze.');
@@ -223,8 +232,9 @@ export function directScript(s:Script){
   return {minimum,frames:at,seconds:at/fps,recordings,shots};
 }
 export function dialoguePictureKey(book:Script,shot:Shot){
-  // Absolute time, filenames, gain and sound choices do not affect a shot.
+  // Only the moving view in the train follows the global picture clock.
+  // Filenames and sound choices never affect the drawing.
   return JSON.stringify([book.cast.map(({name,look,coat,hair})=>[name,look,coat,hair]),book.light,book.hd,book.captions,Boolean(book.rain),
     shot.index===0?book.credits??null:null,Boolean(book.credits&&shot.index===book.lines.length-1),
-    shot.actor,shot.camera,shot.mood,shot.frames,shot.lead,shot.pause,shot.line.text,shot.mouth??null]);
+    shot.actor,shot.camera,shot.mood,shot.frames,shot.lead,shot.pause,shot.line.text,shot.mouth??null,...(book.setting==='train'?[book.setting,shot.start]:shot.camera==='crossing'&&shot.mood==='relief'?[shot.index===0]:[])]);
 }

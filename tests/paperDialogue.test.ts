@@ -10,6 +10,8 @@ import {makePackage} from '../src/zero/studio/celPackage.ts';
 import {makeDrawnShot} from '../src/zero/studio/celMovie.ts';
 import {checkLines,clipVoices,dialogueSrt,placeLine} from '../src/zero/studio/celLines.ts';
 import {voiceLines,turnPlan} from '../src/zero/studio/paperDialogueVoice.ts';
+import {handover} from '../src/zero/studio/paper/letter.mjs';
+import {railMotion} from '../src/zero/studio/paper/rail.mjs';
 import {lightPulse} from '../src/zero/studio/paper/harbour.mjs';
 import {tearMotion} from '../src/zero/studio/paper/waterline.mjs';
 import {fps,frameLimit} from '../src/zero/studio/celAnimation.ts';
@@ -203,6 +205,76 @@ test('dialogue books round-trip without audio and reject damage, extra metadata 
     await assert.rejects(open(forged.blob));
   }
   await assert.rejects(saveDialogue(voiced(),signal));
+});
+
+test('the letter always has a holder, opposite grips agree on the same paper and change sides only after contact',()=>{
+  for(const length of [48,72,125,240]){
+    for(let i=0;i<length;i++){
+      const left=handover(i,length,0),right=handover(i,length,1);
+      assert.ok(Math.abs(left.x+right.x-1600)<1e-8);
+      assert.equal(left.y,right.y);assert.equal(left.angle,-right.angle);
+      for(const [giver,point] of [left,right].entries()){
+        assert.ok(point.hands.some(h=>h.grip===1&&h.detached===0));
+        for(const h of point.hands){
+          assert.ok(h.grip>=0&&h.grip<=1&&h.detached>=0&&h.detached<=1);
+          if(h.grip===1){
+            assert.equal(h.x,h.px);assert.equal(h.y,h.py);assert.equal(h.angle,point.angle);
+          }
+          if(i===0)assert.equal(h.grip,Number(giver===h.slot));
+          if(i===length-1)assert.equal(h.grip,Number(giver!==h.slot));
+          if(i===Math.floor(length/2))assert.equal(h.grip,1);
+        }
+        const [a,b]=point.hands;
+        assert.ok(Math.abs(Math.hypot(a.px-b.px,a.py-b.py)-554)<1e-8);
+      }
+    }
+  }
+});
+
+test('travelling shots follow one clock, with local hand sounds, exterior cutaways and reversible episode settings',async()=>{
+  const text='Mina: Hier.\nJan: Für mich?\nMina: Der letzte Zug.\nJan: Ja.\nMina: Dort.\nJan: Schau.';
+  const book=scriptFromText(text);
+  book.credits={title:'Gleis fünf',series:'Fahrt',episode:2};
+  book.setting='train';
+  for(const [i,camera] of (['offer','fold','note','pair','harbour','crossing'] as const).entries()){
+    book.lines[i].camera=camera;book.lines[i].pause=4;
+  }
+  const plan=directScript(book),{shots}=plan;
+  assert.ok(shots.slice(0,3).every(s=>s.frames===48));
+  assert.deepEqual(shots.map(s=>s.sounds.some(c=>c.kind==='rail')),[true,true,true,true,false,true]);
+  assert.deepEqual(shots.map(s=>s.sounds.some(c=>c.kind==='water')),[false,false,false,false,true,false]);
+  const paper=shots.map(s=>s.sounds.filter(c=>c.kind==='paper'));
+  assert.deepEqual(paper.map(s=>s.length),[3,3,1,0,0,0]);
+  assert.deepEqual(paper[0].map(c=>c.pan),[-40,0,37]);
+  assert.deepEqual(paper[1].map(c=>c.pan),[40,0,-37]);
+  assert.ok(paper[0].every(c=>c.frame>=0&&c.frame<48));
+  assert.equal(paper[0][1].frame,23);
+  assert.ok(directScript({...book,sound:false}).shots.every(s=>s.sounds.length===0));
+  const port={...book,setting:undefined};
+  const home=directScript(port);
+  assert.deepEqual(home.shots.map(s=>s.sounds.some(c=>c.kind==='rail')),[false,false,false,false,false,true]);
+  for(const shot of shots){
+    const moving=railMotion(shot.start),before=railMotion(shot.start-1);
+    assert.equal(moving.distance-before.distance,14.75);
+    assert.ok(moving.mast>=-117&&moving.mast<1779&&Math.abs(moving.lift)<=2.57);
+  }
+  const pair=shots[3],later={...pair,start:pair.start+1};
+  assert.notEqual(dialoguePictureKey(book,pair),dialoguePictureKey(book,later));
+  assert.equal(dialoguePictureKey(port,pair),dialoguePictureKey(port,later));
+  assert.notEqual(dialoguePictureKey(port,pair),dialoguePictureKey(book,pair));
+  const exterior={...shots[5],mood:'relief' as const};
+  const noTitle={...port,credits:undefined};
+  assert.notEqual(dialoguePictureKey(noTitle,exterior),dialoguePictureKey(noTitle,{...exterior,index:0}));
+  const known={...book,credits:{...book.credits,episode:1},setting:undefined};
+  const saved=await saveSeries({book,others:[known]},signal);
+  const loaded=await loadSeries(new File([saved.blob],saved.name),signal);
+  assert.deepEqual(directScript(loaded.book),plan);
+  assert.equal(loaded.book.setting,'train');
+  assert.equal(loaded.others[0].setting,undefined);
+  assert.deepEqual(directScript(loaded.others[0]),home);
+  const again=await saveSeries(loaded,signal);
+  assert.deepEqual(await saved.blob.arrayBuffer(),await again.blob.arrayBuffer());
+  for(const setting of ['metro','',null,'toString',[]])assert.throws(()=>directScript({...book,setting} as Script));
 });
 
 test('an 80-second timeline preserves every syllable and action contact and fills only flexible holds',async()=>{

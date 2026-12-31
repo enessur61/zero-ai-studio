@@ -149,7 +149,7 @@ self.addEventListener('fetch',event=>{
   // WebKit can include the in-page fragment on a cold launch. Only the
   // explicit versioned entry is an alias. Ignore all other query strings.
   const path=request.url.split('#',1)[0];
-  const key=path===scope||path===index+'?dialog=40'?index:path;
+  const key=path===scope||path===index+'?dialog=40'||path===index+'?dialog=41'?index:path;
   const file=files.get(key);
   if(!file)return;
   event.respondWith((async()=>{

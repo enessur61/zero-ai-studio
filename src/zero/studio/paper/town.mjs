@@ -302,4 +302,4 @@ function landscape(scale=1.25,night=false){
  });
  return p.c
 }
-export {landscape,ripples,windows,sun};
+export {landscape,ripples,windows,sun,sky,nightfall,farWater};

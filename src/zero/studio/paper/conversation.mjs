@@ -6,6 +6,8 @@ import {drawLayers,ground} from './cut.mjs';
 import {direct} from './acting.mjs';
 import {lookout} from './lookout.mjs';
 import {finish,wardrobe,makeStage} from './scene.mjs';
+import {passEnvelope,readLetter} from './letter.mjs';
+import {coast,carriage,bridge} from './rail.mjs';
 import {tearMotion} from './waterline.mjs';
 import {harbour,letters,unfolded,fallingRain,lightPulse} from './harbour.mjs';
 
@@ -198,8 +200,10 @@ export function dialogueStage(target,book,shot){
  const keep=c=>{held.push(c);return c};
  function dispose(){for(const c of held)c.width=c.height=0;held.length=0;released=true}
  try{
-   const sky=shot.camera==='letter'?null:keep(landscape(scale,night));
-   const water=sky?canvas(scale):null,near=shot.camera==='reverse'?canvas(scale):null;
+   const crossing=shot.camera==='crossing';
+   const inside=book.setting==='train'&&shot.camera!=='lamp'&&shot.camera!=='harbour'&&!crossing;
+   const sky=shot.camera==='letter'?null:keep(inside||crossing?coast(scale,night):landscape(scale,night));
+   const water=sky&&!crossing?canvas(scale):null,near=shot.camera==='reverse'?canvas(scale):null;
    if(water)keep(water.c);
    if(near)keep(near.c);
    const actors=book.cast.map(a=>wardrobe(p,a));
@@ -212,24 +216,33 @@ export function dialogueStage(target,book,shot){
      const t=f/(shot.frames-1),d=sm(0,1,t),angle=shot.actor?1:-1;
      const clock=f+(shot.actor?39:0);
      const wide=shot.camera==='harbour'||shot.camera==='lamp';
-     const close=shot.camera==='paper';
-     if(sky){
-       water.g.drawImage(sky,0,0,W,H);
-       windows(water,155);ripples(water,clock);
-       if(!wide)ground(water,{wind:()=>0,f:clock,dolly:.1+d*.1});
+     const close=shot.camera==='paper'||shot.camera==='offer'||shot.camera==='fold'||shot.camera==='note';
+     if(water){
+       if(inside){
+         carriage(water,sky,shot.start+f);
+         if(book.rain)fallingRain(water,shot.start+f);
+       }
+       else{
+         water.g.drawImage(sky,0,0,W,H);
+         windows(water,155);ripples(water,clock);
+         if(!wide)ground(water,{wind:()=>0,f:clock,dolly:.1+d*.1});
+       }
        box(0,0,W,H,'#392343');
        local(()=>{
          const pair=shot.camera==='pair';
-         const k=wide?1.014+.046*d:pair?1.035+.025*d:1.15+.04*d;
+         const k=inside?1.018+.016*d:wide?1.014+.046*d:pair?1.035+.025*d:1.15+.04*d;
          g.translate(W/2,H/2);g.scale(k,k);
-         g.translate(-W/2+(wide||pair?0:angle*(85-19*d)),-H/2);
+         g.translate(-W/2+(wide||pair||inside?0:angle*(85-19*d)),-H/2);
          if(shot.camera!=='harbour')g.filter='blur('+(close?8.2:pair?1.55:4.15)*scale+'px)';
          g.drawImage(water.c,-4,-4,W+8,H+8);
        });
        box(0,0,W,H,lin(0,0,0,H,'#38134515','#a7565909','#0d0f36a1'));
      }
-     if(wide)harbour(p,shot,f,t);
-     else if(close)unfolded(actors[courier],f,t);
+     if(crossing)bridge(p,sky,shot,f);
+     else if(wide)harbour(p,shot,f,t);
+     else if(shot.camera==='offer'||shot.camera==='fold')passEnvelope(p,actors,book,shot,f);
+     else if(shot.camera==='note')readLetter(p,actors[shot.actor],shot,f);
+     else if(shot.camera==='paper')unfolded(actors[courier],f,t);
      else if(shot.camera==='letter')letters(p,f,t,book.cast[courier].name);
      else if(shot.camera==='reply')cast(actors[shoulder],book.cast[shoulder],shot,shoulder,f);
      else{
@@ -245,7 +258,7 @@ export function dialogueStage(target,book,shot){
      glow(518,260,545,night?'#557ef435':'#ffb25f34');
      box(0,0,W,H,rad(828,389,950,'#20072800',[.68,'#16143209'],'#0b092a7a'));
      finish(p,book.light,clock);
-     if(book.rain)fallingRain(p,f);
+     if(book.rain&&!inside)fallingRain(p,f);
      if(layout)caption(p,layout,shot.line.role,shot.actor);
      titles(p,book,shot,f);
    }

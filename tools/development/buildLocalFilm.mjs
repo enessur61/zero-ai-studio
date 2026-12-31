@@ -61,18 +61,21 @@ async function dialogueTakes(folder){
   }));
 }
 
-// One original editable 80-second episode. Never include a user's project
+// Only the two original editable episodes. Never include a user's project
 // just because it happened to be next to one of the source recordings.
-async function episode(out,path){
-  const digest='032c65a3b2d4cd80edd60d695068a2dcb772314183c0a4f27e727baff8df3b93';
-  const file='sample/episode-0.bin',bytes=2328971;
+async function episode(out,path,index){
+  const {digest,bytes}=[
+    {digest:'032c65a3b2d4cd80edd60d695068a2dcb772314183c0a4f27e727baff8df3b93',bytes:2328971},
+    {digest:'eed64fb6a479caa32347a69bdb76724a1d7d4276ef37682e89942633ca5e8faf',bytes:2407500},
+  ][index];
+  const file='sample/episode-'+index+'.bin';
   const stat=await lstat(path);
   if(!stat.isFile()||stat.size!==bytes)throw Error('Missing episode');
   const data=await readFile(path);
   if(sha(data)!==digest)throw Error('Wrong episode');
   await mkdir(join(out,'sample'),{recursive:true});
   await writeFile(join(out,file),data);
-  return {name:'Nachtpost-01.zero',type:'application/octet-stream',bytes,sha:digest,parts:[{file,bytes,sha:digest}]};
+  return {name:'Nachtpost-0'+(index+1)+'.zero',type:'application/octet-stream',bytes,sha:digest,parts:[{file,bytes,sha:digest}]};
 }
 
 // Optional, explicitly requested eSpeak NG runtime for the owner's private
@@ -129,7 +132,7 @@ async function release(out){
     }
     const data=await readFile(item);
     const media=/^sample\/(film|project)-[0-9]+\.bin$/.test(path);
-    const story=path==='sample/episode-0.bin';
+    const story=path==='sample/episode-0.bin'||path==='sample/episode-1.bin';
     const speech=path.startsWith('speech/')&&path!=='speech/LICENSE.txt';
     files.push({path,bytes:stat.size,type,sha:sha(data),media,...(speech?{speech:true}:{}),...(story?{story:true}:{})});
     // Install from the build, never cache the authenticated gateway's HTML.
@@ -181,7 +184,8 @@ async function metadata(out,appleOnly){
   await writeFile(join(out,'licenses.txt'),notices.join('\n\n'));
 }
 
-export async function buildLocalFilm(destination,sampleDir,appleOnly=false,dialogueDir,withSpeech=false,storyPath){
+export async function buildLocalFilm(destination,sampleDir,appleOnly=false,dialogueDir,withSpeech=false,storyPath,continuationPath){
+  if(continuationPath&&!storyPath)throw Error('Missing episode one');
   if(withSpeech&&!appleOnly)throw Error('Use the private Apple build for the rehearsal voice');
   const dest=resolve(destination);
   if(await lstat(dest).catch(error=>{if(error.code!=='ENOENT')throw error;}))throw Error('Choose a new output directory');
@@ -189,13 +193,14 @@ export async function buildLocalFilm(destination,sampleDir,appleOnly=false,dialo
   try{
     const example=sampleDir?await addExample(out,resolve(sampleDir)):null;
     const voices=dialogueDir?await dialogueTakes(resolve(dialogueDir)):null;
-    const episodeFile=storyPath?await episode(out,resolve(storyPath)):null;
+    const episodeFile=storyPath?await episode(out,resolve(storyPath),0):null;
+    const sequel=continuationPath?await episode(out,resolve(continuationPath),1):null;
     const voicePath=withSpeech?await rehearsalVoice(out):null;
     await build({
       root:source,base:'./',publicDir:false,configFile:false,envDir:false,mode:'local-film',
       plugins:[react(),tailwind()],logLevel:'error',
       define:{__ZERO_FILM_EXAMPLE__:JSON.stringify(example),__ZERO_DIALOGUE_TAKES__:JSON.stringify(voices),__ZERO_REHEARSAL_VOICE__:JSON.stringify(voicePath),
-        __ZERO_DIALOGUE_EPISODE__:JSON.stringify(episodeFile)},
+        __ZERO_DIALOGUE_EPISODE__:JSON.stringify(episodeFile),__ZERO_DIALOGUE_SEQUEL__:JSON.stringify(sequel)},
       build:{outDir:out,emptyOutDir:false,sourcemap:false,rolldownOptions:{output:{codeSplitting:false}},target:['safari17','chrome112'],reportCompressedSize:false},
     });
     await metadata(out,appleOnly);
@@ -211,7 +216,7 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.u
   if(appleOnly)args.shift();
   const speech=args[0]==='--sprechprobe';
   if(speech)args.shift();
-  const [out,sample,voices,story,...extra]=args;
-  if(!out||extra.length)throw Error('Use buildLocalFilm.mjs [--apple-preview [--sprechprobe]] <new-output> [verified-Nao-folder] [verified-dialogue-folder] [verified-Nachtpost-file]');
-  console.log(JSON.stringify(await buildLocalFilm(out,sample,appleOnly,voices,speech,story)));
+  const [out,sample,voices,story,sequel,...extra]=args;
+  if(!out||extra.length)throw Error('Use buildLocalFilm.mjs [--apple-preview [--sprechprobe]] <new-output> [verified-Nao-folder] [verified-dialogue-folder] [verified-Nachtpost-file] [verified-sequel-file]');
+  console.log(JSON.stringify(await buildLocalFilm(out,sample,appleOnly,voices,speech,story,sequel)));
 }
