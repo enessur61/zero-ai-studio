@@ -16,6 +16,7 @@ import {memoLines,pauses,planMemo,type MemoPart,type Selection,type Separation} 
 import {rate} from '../studio/celCutAudio.ts';
 import {VoicePreview} from './VoicePreview.tsx';
 import {DialogueMonitor} from './DialogueMonitor.tsx';
+import {FilmProjects,type ProjectPage} from './FilmProjects.tsx';
 import {DialogueSeries} from './DialogueSeries.tsx';
 import {loadSeries,orderedEpisodes,saveSeries,type Collection} from '../studio/paperSeries.ts';
 
@@ -123,6 +124,10 @@ function EpisodeTitle({book,disabled,change}:{book:Script;disabled:boolean;chang
 }
 
 export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpeech,deviceResume=false}:Props){
+  const [legacy]=useState(()=>!deviceResume||typeof window==='undefined'||['?dialog=40','?dialog=41'].includes(window.location.search));
+  const [page,setPage]=useState<ProjectPage>(legacy?'edit':'new');
+  const [current,opened]=useState(legacy);
+  const [showcase,examples]=useState(legacy);
   const [book,setBook]=useState(()=>scriptFromText(exampleText));
   const [others,setOthers]=useState<Script[]>([]);
   const [collectionFile,setCollectionFile]=useState<Awaited<ReturnType<typeof saveSeries>>>();
@@ -143,7 +148,11 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
   const panel=useRef<HTMLDetailsElement>(null);
   const review=useRef<HTMLDivElement>(null),problem=useRef<HTMLParagraphElement>(null);
   const exportStatus=useRef<HTMLDivElement>(null),rendered=useRef<HTMLDivElement>(null);
-  useEffect(()=>{if(pending)review.current?.scrollIntoView({block:'nearest'});},[pending]);
+  useEffect(()=>{
+    if(!pending)return;
+    const frame=requestAnimationFrame(()=>review.current?.scrollIntoView({block:'center'}));
+    return ()=>cancelAnimationFrame(frame);
+  },[pending]);
   useEffect(()=>{if(issue)problem.current?.scrollIntoView({block:'nearest'});},[issue]);
   useEffect(()=>{if(film)rendered.current?.scrollIntoView({block:'nearest'});},[film]);
   const demoLoaded=useRef(false);
@@ -155,26 +164,32 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
   const editing=locked||dirty||Boolean(pending);
   useEffect(()=>{
     const reveal=()=>{
-      if((window.location.hash==='#anime-dialog'||!window.location.hash&&['?dialog=40','?dialog=41'].includes(window.location.search))&&panel.current){
+      if((window.location.hash==='#anime-dialog'||!window.location.hash&&['?dialog=40','?dialog=41','?dialog=42'].includes(window.location.search))&&panel.current){
         panel.current.open=true;
         panel.current.scrollIntoView({block:'start'});
       }
     };
+    if(deviceResume&&!window.location.hash&&!window.location.search&&panel.current)panel.current.open=true;
     reveal();
     window.addEventListener('hashchange',reveal);
     return ()=>{window.removeEventListener('hashchange',reveal);actor.current?.abort();actor.current=null;};
   },[]);
   useEffect(()=>{onBusy(playing||active);},[playing,active,onBusy]);
   useEffect(()=>{
-    if(!open||disabled||demoLoaded.current||!pristine||dirty)return;
+    if(!legacy||!open||disabled||demoLoaded.current||!pristine||dirty)return;
     demoLoaded.current=true;
     if(hasDialogueExample)load();
-  },[open,disabled,pristine,dirty]);
+  },[legacy,open,disabled,pristine,dirty]);
+  function changePage(next:ProjectPage){
+    warn('');info('');setPage(next);
+    requestAnimationFrame(()=>panel.current?.scrollIntoView({block:'start'}));
+  }
   function update(next:Script,i=index,original=false,rest=others){
     try{
       if(rest.length)orderedEpisodes({book:next,others:rest});
       const checked=trimDialogueCache(next,cache.current);
-      setOthers(rest);setCollectionFile(undefined);
+      if(page!=='edit')changePage('edit');
+      opened(true);setOthers(rest);setCollectionFile(undefined);
       setReady(checked.ready);
       setBook(next);setRaw(lineText(next));selectLine(i);setPristine(original);
       setPending(undefined);setBackup(undefined);setFilm(undefined);info('');warn('');onCut(undefined);
@@ -210,7 +225,7 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
       });
     }catch(e){
       if(actor.current===token){
-        if(token.signal.aborted)info('Angehalten. Geprüfte Bildspuren bleiben im offenen Fenster verfügbar.');
+        if(token.signal.aborted)info(label==='Dialog starten'?'Angehalten. Geprüfte Bildspuren bleiben im offenen Fenster verfügbar.':'Vorgang angehalten. Die bisherige Bearbeitung bleibt offen.');
         else warn(message(e));
       }
     }finally{
@@ -229,8 +244,9 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
   }
   function openCollection(next:Collection,example=false){
     if(!pristine||dirty||others.length){
+      if(page!=='edit')changePage('edit');
       const what=others.length?'Die offene Mappe mit '+(others.length+1)+' Folgen':'Das geöffnete Dialogbuch';
-      setPending({...next,question:what+' ersetzen? Sichere deine bisherige Fassung vorher in „Dateien“.'});
+      setPending({...next,question:what+' durch '+(next.book.credits?.title?'„'+next.book.credits.title+'“':'das gewählte Projekt')+' ersetzen? Bei Abbruch bleibt die bisherige Bearbeitung offen.'});
     }else update(next.book,0,example,next.others);
   }
   function loadBoth(){
@@ -331,7 +347,16 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
       </span>
       <ChevronDown size={18} aria-hidden="true" className={'shrink-0 text-slate-400 '+(open?'rotate-180':'')}/>
     </summary>
-    {open&&<div className="space-y-4 border-t border-white/10 pb-4 pt-3">
+    {deviceResume&&<FilmProjects page={page} change={changePage} collection={{book,others}} current={current}
+      disabled={editing} run={run} download={download} choose={next=>{examples(false);openCollection(next);}}
+      example={hasDialogueExample?()=>{examples(true);load();}:undefined}>
+      {progress&&<div role="status" className={text}>{progress.label}<progress value={progress.value} max="100" className="block w-full"/></div>}
+      {issue&&<p role="alert" className="text-xs text-amber-100">{issue}</p>}
+      {notice&&<p role="status" className={text}>{notice}</p>}
+      {progress&&<button type="button" className={button+' w-full'} onClick={()=>actor.current?.abort()}>Dialogvorgang abbrechen</button>}
+      {!current&&shoot.notice}
+    </FilmProjects>}
+    {open&&page==='edit'&&<div className="space-y-4 border-t border-white/10 pb-4 pt-3">
       <div className="flex flex-wrap justify-between gap-1 text-xs tabular-nums">
         <span className="font-semibold text-white">{plan.shots.length} {plan.shots.length===1?'Zeile':'Zeilen'} · {seconds(plan.frames)}</span>
         <span className={plan.recordings===plan.shots.length?'text-emerald-200':'text-[#ffc2a6]'}>{plan.recordings} von {plan.shots.length} mit Stimme</span>
@@ -342,11 +367,11 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
       </button>}
       {!active&&<DialogueMonitor key={index} book={book} plan={plan} index={index} disabled={disabled||dirty||Boolean(pending)} onPlay={play} onTrack={track=>editLine({track})}/>}
       {pristine&&plan.recordings>0&&!dirty&&<p className={text}>„Die zweite Seite“ · Drei archivierte deutsche Sprachaufnahmen mit Jaro und Ida.</p>}
-      {episode&&!others.length&&!dirty&&!pending&&book.credits?.title!=='Das dritte Licht'&&<button type="button" className={button+' w-full text-left'} disabled={editing} onClick={()=>load('episode')}>
+      {showcase&&episode&&!others.length&&!dirty&&!pending&&book.credits?.title!=='Das dritte Licht'&&<button type="button" className={button+' w-full text-left'} disabled={editing} onClick={()=>load('episode')}>
         <span className="block font-semibold text-[#ffc2a6]">Nachtpost · Das dritte Licht</span>
         <span className="mt-1 block leading-5 text-slate-300">80 s · 22 Einstellungen · Dialogbuch öffnen · 2,33 MB</span>
       </button>}
-      {episode&&sequel&&!others.length&&!dirty&&!pending&&<button type="button" className={button+' w-full text-left'} disabled={editing} onClick={loadBoth}>
+      {showcase&&episode&&sequel&&!others.length&&!dirty&&!pending&&<button type="button" className={button+' w-full text-left'} disabled={editing} onClick={loadBoth}>
         <span className="block font-semibold text-[#ffc2a6]">Nachtpost · Post für zwei</span>
         <span className="mt-1 block leading-5 text-slate-300">Folge 2 im Küstenzug · Beide Folgen öffnen · 4,74 MB</span>
       </button>}

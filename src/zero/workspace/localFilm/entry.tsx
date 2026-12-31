@@ -58,16 +58,18 @@ function Offline(){
     {!saved.ready&&<div className="rounded-xl border border-emerald-300/15 bg-emerald-300/5 px-3 py-2 text-sm leading-5">
       <p className="font-semibold text-emerald-200">Im offenen Fenster bereit</p>
       <p className="mt-1 text-slate-200">Du kannst jetzt ohne Netz arbeiten. Lass dieses Fenster offen und sichere deine Projekte in „Dateien“.</p>
-      {example&&<p className="mt-1 text-xs leading-5 text-slate-300">Für den Beispielfilm wähle vor dem Flugmodus „9 Einstellungen öffnen“.</p>}
     </div>}
-    {!saved.ready&&!warning&&<p className="text-xs leading-5 text-slate-300">„Offline einrichten“ speichert die Werkzeuge für den nächsten Start.{example?' Das Filmbeispiel ist optional.':''}</p>}
-    {saved.ready&&<p className="text-sm leading-5 text-slate-300">Du kannst das Studio ohne Netz neu öffnen. Sichere eigene Projekte vor dem Schließen in „Dateien“.</p>}
+    {!saved.ready&&!warning&&<p className="text-xs leading-5 text-slate-300">„Offline einrichten“ speichert die Werkzeuge für den nächsten Start.</p>}
+    {saved.ready&&<p className="text-sm leading-5 text-slate-300">„Fassung sichern“ speichert deine Arbeit in diesem Browser. Lege wichtige Kopien auch in „Dateien“ ab.</p>}
     {saved.ready&&example&&(saved.example?
       <p className="text-xs text-emerald-200">„Abend und Nacht“ ist offline verfügbar.</p>:
+      <details className="text-xs text-slate-300">
+      <summary className="flex min-h-11 cursor-pointer items-center text-[#ffceba]">Beispiel für unterwegs</summary>
       <button type="button" disabled={Boolean(pending)||!network} onClick={()=>void run('sample')}
         className="min-h-11 w-full rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-medium text-[#ffceba] disabled:text-slate-300">
         {pending||(!network?'Für das Beispiel kurz online gehen':exampleIssue?'Beispiel weiterladen':'Beispiel offline sichern · 53 MB')}
-      </button>)}
+      </button>
+      </details>)}
     {warning&&<div role="alert" className="rounded-xl border border-amber-300/20 bg-amber-200/5 px-3 py-2 text-sm leading-5 text-amber-100">
       <p className="font-semibold">{exampleIssue?'Nur das Beispiel ist noch unvollständig':'Neustart ohne Netz noch nicht bestätigt'}</p>
       <p className="mt-1">{issues[warning.issue]}</p>
@@ -78,10 +80,10 @@ function Offline(){
       <ol className="mb-3 list-decimal space-y-2 pl-4">
         <li>Öffne diese Seite in Safari. Tippe auf „Teilen“ und „Zum Home-Bildschirm“.</li>
         <li>Öffne das neue Symbol mit Internetzugang. Tippe auf „Offline einrichten“ und warte auf „Offline bereit“.</li>
-        {example&&<li>Falls du auch das Beispiel ohne Netz öffnen willst, wähle „Beispiel offline sichern“.</li>}
-        <li>Teste den Start im Flugmodus. Öffne dein Projekt aus „Auf meinem iPhone“.</li>
+        {example&&<li>Optional kannst du unter „Beispiel für unterwegs“ auch das Schnittbeispiel offline sichern.</li>}
+        <li>Öffne eine Fassung über „Meine Projekte“ oder importiere die Projektdatei aus „Dateien“.</li>
       </ol>
-      <p className="mb-3">iOS kann ein Fenster schließen oder Websitedaten entfernen. Bewahre die .zero-Datei und die MP4 separat auf. Die Offline-Kopie enthält keine eigenen Projekte oder Cloud-Konten.</p>
+      <p className="mb-3">iOS kann ein Fenster schließen oder Websitedaten entfernen. Bewahre die .zero-Datei und die MP4 separat auf. Deine Fassungen bleiben im aktuellen Browserprofil. ZERO lädt sie hier nicht in eine Cloud hoch.</p>
     </details>
   </section>;
 }
@@ -91,7 +93,7 @@ function Studio(){
     <header className="mb-3 flex items-center gap-2">
       <img src="./zero-icon.svg" alt="" width="34" height="34"/>
       <span className="text-sm font-bold tracking-[0.18em]">ZERO</span>
-      <span className="ml-auto text-xs text-slate-400">Auf diesem Gerät</span>
+      <span className="ml-auto text-xs text-slate-400">Version 42 · Auf diesem Gerät</span>
     </header>
     <Offline/>
     <div className="space-y-3">

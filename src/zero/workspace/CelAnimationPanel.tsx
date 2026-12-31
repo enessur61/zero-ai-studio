@@ -106,12 +106,12 @@ export function CelAnimationPanel({disabled,example,prepareSpeech,deviceResume}:
     target.scrollIntoView({block:'start'});
   }
   useEffect(()=>{
-    if(example&&cutTarget.current&&!window.location.hash&&window.location.search!=='?dialog=40')cutTarget.current.open=true;
+    if(!deviceResume&&example&&cutTarget.current&&!window.location.hash&&window.location.search!=='?dialog=40')cutTarget.current.open=true;
     const open=()=>{if(window.location.hash==='#abend-und-nacht')reveal(cutTarget.current);};
     open();
     window.addEventListener('hashchange',open);
     return ()=>window.removeEventListener('hashchange',open);
-  },[example]);
+  },[example,deviceResume]);
   const [backup,setBackup]=useState<Awaited<ReturnType<typeof planCelArchive>>>();
   const [notice,setNotice]=useState('');
   const [clear,setClear]=useState(false);

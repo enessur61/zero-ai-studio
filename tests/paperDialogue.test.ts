@@ -1,4 +1,6 @@
 import {test} from 'node:test';
+import {newProduction,openEdition,readProjectFile,rememberEdition,verifiedEdition,type Opening} from '../src/zero/studio/paperProjects.ts';
+import {asCatalog,bookLimit,checkEntry,readEdition,type Edition,type FilmBooks} from '../src/zero/memory/filmBooks.ts';
 import assert from 'node:assert/strict';
 import {adjustTrack,directScript,dialoguePictureKey,exampleText,lead,lineFrames,lineText,scriptFromText,voiceMouth,
   type Script,type Track} from '../src/zero/studio/paperDialogue.ts';
@@ -583,4 +585,131 @@ test('the eye close-up follows either actor and detaches the drop on the blink w
   }
   const saved=await saveDialogue(book,signal);
   assert.deepEqual(await loadDialogue(new File([saved.blob],saved.name),signal),book);
+});
+
+const starting:Opening={title:'  Der Schlüssel  ',series:'  Stadt aus Sand  ',raw:'Ari: Wo?\nTom: Hier!',setting:'train',light:'dawn'};
+function shelfFixture(){
+  const records=new Map<string,{entry:Edition;blob:Blob}>();
+  const shelf:FilmBooks={
+    async add(entry,blob,s){
+      s?.throwIfAborted();
+      const old=records.get(entry.id);
+      if(old)return {entry:old.entry,created:false};
+      const next=readEdition(entry);
+      records.set(entry.id,{entry:next,blob});
+      return {entry:next,created:true};
+    },
+    async read(entry){
+      const record=records.get(entry.id);
+      checkEntry(record?.entry,entry);
+      return record!.blob;
+    },
+    async list(){return asCatalog([...records.values()].map(v=>v.entry));},
+    async remove(entry){checkEntry(records.get(entry.id)?.entry,entry);records.delete(entry.id);}
+  };
+  return {shelf,records};
+}
+test('new projects start with original roles, validated credits and a clean first episode',()=>{
+  const book=newProduction(starting);
+  assert.deepEqual(book.credits,{title:'Der Schlüssel',series:'Stadt aus Sand',season:1,episode:1});
+  assert.equal(book.setting,'train');assert.equal(book.light,'dawn');
+  assert.equal(lineText(book),starting.raw);
+  assert.deepEqual(book.cast.map(c=>c.name),['Ari','Tom']);
+  assert.ok(book.lines.every(l=>!l.track));
+  book.lines[0].track=track(72000);
+  book.cast[0].name='Changed';
+  for(const name of ['Mika','Zweite Rolle','Ida']){
+    const one=newProduction({...starting,raw:name+': Allein.',series:'   '});
+    assert.deepEqual(one.credits,{title:'Der Schlüssel',series:'',episode:1});
+    const role=one.lines[0].actor;
+    assert.equal(one.cast[role].name,name);
+    assert.ok(['Zweite Rolle','Weitere Rolle'].includes(one.cast[1-role].name));
+    assert.ok(!one.lines[0].track);
+    assert.equal(new Set(one.cast.map(c=>c.name)).size,2);
+  }
+  for(const change of [{title:' '},{title:'a'.repeat(49)},{series:'s'.repeat(37)},{raw:''},{raw:'Ohne Namen'},
+    {raw:'Ari: X\nTom: Y\nIsa: Z'},{raw:'Tom: '+'a'.repeat(133)},{light:'dim'},{setting:'missing'}])
+    assert.throws(()=>newProduction({...starting,...change} as Opening));
+});
+test('device saves are immutable, repeated saves are verified, and downloads preserve native bytes',async()=>{
+  const {shelf,records}=shelfFixture();
+  const book=newProduction(starting);
+  const a=await rememberEdition(shelf,{book,others:[]},signal);
+  const again=await rememberEdition(shelf,{book,others:[]},signal);
+  assert.ok(a.created);assert.equal(again.created,false);
+  assert.deepEqual(again.entry,a.entry);
+  assert.equal(records.size,1);
+  const changed=await rememberEdition(shelf,{book:{...book,light:'night'},others:[]},signal);
+  assert.ok(changed.created);assert.notEqual(changed.entry.id,a.entry.id);
+  assert.equal(changed.entry.light,'night');
+  assert.equal(a.entry.setting,'train');
+  const first=await verifiedEdition(shelf,a.entry,signal);
+  assert.deepEqual(first.data,{book,others:[]});
+  const native=await saveDialogue(book,signal);
+  assert.equal(first.name,native.name);
+  assert.deepEqual(await first.blob.arrayBuffer(),await native.blob.arrayBuffer());
+  assert.deepEqual(await readProjectFile(new File([native.blob],'renamed'),signal),first.data);
+  assert.equal(records.size,2);
+  const bad=new Uint8Array(await first.blob.arrayBuffer());
+  bad[bad.length-4]^=1;
+  records.get(a.entry.id)!.blob=new Blob([bad]);
+  await assert.rejects(rememberEdition(shelf,{book,others:[]},signal));
+  await assert.rejects(verifiedEdition(shelf,a.entry,signal));
+  assert.equal((await openEdition(shelf,changed.entry,signal)).book.light,'night');
+  assert.equal(records.size,2);
+});
+test('the project shelf keeps a whole season and a single book distinct and checks catalogue claims against content',async()=>{
+  const {shelf}=shelfFixture();
+  const start={book:newProduction(starting),others:[]};
+  const next=continueSeries(start,'Die Tür','Tom: Offen.\nAri: Danke.',false);
+  const {entry}=await rememberEdition(shelf,next,signal);
+  assert.deepEqual([entry.kind,entry.episodes,entry.lines,entry.voices,entry.title],['series',2,4,0,'Die Tür']);
+  const native=await saveSeries(next,signal);
+  const file=new File([native.blob],'unrelated.name');
+  const copy=await verifiedEdition(shelf,entry,signal);
+  assert.deepEqual(await copy.blob.arrayBuffer(),await file.arrayBuffer());
+  assert.equal(copy.name,native.name);
+  assert.deepEqual(await readProjectFile(file,signal),copy.data);
+  assert.deepEqual(copy.data.book.credits,next.book.credits);
+  assert.equal(copy.data.others.length,1);
+  for(const diff of [{title:'Falscher Titel'},{light:'night'},{setting:'quay'},{lines:5},{voices:1},{id:'e'.repeat(64)},
+    {size:entry.size+1},{kind:'dialog',episodes:1}])
+    await assert.rejects(readProjectFile(file,signal,undefined,{...entry,...diff} as Edition));
+  const other=await makePackage('Schnitt',{version:'ZERO-Schnitt-1'},[],300000,signal);
+  await assert.rejects(readProjectFile(new File([other.blob],other.name),signal),/Dialogbuch/);
+  await assert.rejects(readProjectFile({size:bookLimit+1} as File,signal),/500 MiB/);
+});
+test('catalogue corruption and stale deletes do not hide or remove a newer copy',async()=>{
+  const {shelf}=shelfFixture();
+  const data={book:newProduction(starting),others:[]};
+  const {entry}=await rememberEdition(shelf,data,signal);
+  const bad=[null,{},...[{title:' '},{title:'\u0000'},{time:NaN},{stamp:'old'},{size:bookLimit+1},{id:'x'.repeat(64)},
+     {lines:0},{episodes:2},{voices:3},{setting:'invalid'},{light:'invalid'},{kind:'series',series:''}].map(v=>({...entry,...v}))];
+  const later={...entry,id:'b'.repeat(64),time:entry.time+1};
+  const result=asCatalog([entry,...bad,later]);
+  assert.equal(result.invalid,bad.length);assert.deepEqual(result.items,[later,entry]);
+  await shelf.remove(entry);
+  const replacement=await rememberEdition(shelf,data,signal);
+  assert.equal(replacement.entry.id,entry.id);
+  assert.notEqual(replacement.entry.stamp,entry.stamp);
+  await assert.rejects(shelf.remove(entry),/anderen Fenster/);
+  await assert.rejects(openEdition(shelf,entry,signal),/anderen Fenster/);
+  assert.deepEqual(await openEdition(shelf,replacement.entry,signal),data);
+});
+test('quota, cancellation and verification failures never report success or overwrite an earlier edition',async()=>{
+  const {shelf,records}=shelfFixture();
+  const data={book:newProduction(starting),others:[]};
+  const {entry}=await rememberEdition(shelf,data,signal);
+  const next={book:{...data.book,light:'night' as const},others:[]};
+  const abort=new AbortController();
+  await assert.rejects(rememberEdition(shelf,next,abort.signal,v=>{if(v===45)abort.abort();}),{name:'AbortError'});
+  await assert.rejects(rememberEdition(shelf,next,AbortSignal.abort()),{name:'AbortError'});
+  await assert.rejects(openEdition(shelf,entry,AbortSignal.abort()),{name:'AbortError'});
+  await assert.rejects(readProjectFile(new File([],'empty'),AbortSignal.abort()),{name:'AbortError'});
+  const full={...shelf,async add(){throw new DOMException('Full','QuotaExceededError');}};
+  await assert.rejects(rememberEdition(full,next,signal),{name:'QuotaExceededError'});
+  const blocked={...shelf,async read(){throw Error('offline');}};
+  await assert.rejects(rememberEdition(blocked,data,signal),/offline/);
+  assert.equal(records.size,1);
+  assert.deepEqual(await openEdition(shelf,entry,signal),data);
 });

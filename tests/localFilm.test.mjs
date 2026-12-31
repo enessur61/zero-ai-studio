@@ -203,12 +203,12 @@ test('offline worker stays within its verified files and leaves private routes a
   assert.ok(storage.has(other)&&storage.has(older)&&storage.has('zero-ai-studio-shell-v1'));
   const count=calls.length;
   conditions.offline=true;
-  for(const path of ['','index.html','index.html#anime-dialog','index.html?dialog=40','index.html?dialog=40#anime-dialog','index.html?dialog=41','index.html?dialog=41#anime-dialog','assets/film.js','assets/test.bin']){
+  for(const path of ['','index.html','index.html#anime-dialog','index.html?dialog=40','index.html?dialog=40#anime-dialog','index.html?dialog=41','index.html?dialog=41#anime-dialog','index.html?dialog=42','index.html?dialog=42#anime-dialog','assets/film.js','assets/test.bin']){
     const response=await get(url(path));
     assert.equal(response.status,200);
     assert.equal(response.headers.get('x-content-type-options'),'nosniff');
   }
-  for(const path of ['../api/auth/status','../studio','file.zero','index.html?private=1','index.html?dialog=40&x=1','index.html?dialog=41&x=1','assets/film.js?dialog=40','https://other.example/']){
+  for(const path of ['../api/auth/status','../studio','file.zero','index.html?private=1','index.html?dialog=40&x=1','index.html?dialog=41&x=1','index.html?dialog=42&x=1','assets/film.js?dialog=40','https://other.example/']){
     assert.equal(get(url(path)),undefined);
   }
   assert.equal(get(scope,{method:'POST'}),undefined);
