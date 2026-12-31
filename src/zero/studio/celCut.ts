@@ -5,7 +5,8 @@ import {assertMp4TimelineMatches,inspectMp4Timeline} from '../../../lib/mp4Timel
 import {createVideoChunkSink} from '../../../lib/videoChunkSink.ts';
 import {createDataFilmTarget} from './dataFilmFrames.ts';
 import {fps,frameLimit} from './celAnimation.ts';
-import {bitrate,checkCutAudio,voiceForCut} from './celCutAudio.ts';
+import {bitrate,checkCutAudio,freshCutMix,voiceForCut} from './celCutAudio.ts';
+import {overlaySounds,soundTimeline,type SoundCue} from './celFoley.ts';
 
 export const cutLimit=20_000_000;
 const mismatch='Die Clips brauchen dasselbe Bildformat und dieselbe H.264-Konfiguration. Am besten alle auf demselben Gerät mit gleicher Auflösung exportieren.';
@@ -13,7 +14,7 @@ const missing='Bitte eine stumme H.264-MP4 mit 24 Bildern pro Sekunde und höchs
 const tooBig='Die Folge erreicht 20 MB. Teile sie in kürzere Abschnitte. ZERO verändert die Bildqualität nicht.';
 const failed='Die Bildfolge konnte nicht vollständig und unverändert bestätigt werden.';
 type Progress=(value:number,label:string)=>void;
-export type CutClip={file:File;frames:number;width:number;height:number;setup:string};
+export type CutClip={file:File;frames:number;width:number;height:number;setup:string;sounds?:readonly SoundCue[]};
 export type CutVoice={file:File;at:number};
 
 export function cutList(clips:readonly CutClip[]){
@@ -30,7 +31,8 @@ export function cutList(clips:readonly CutClip[]){
   }
   if(frames>MAX_VIDEO_DURATION_SEC*fps)throw Error('Die Folge ist länger als 20 Minuten.');
   if(bytes>=cutLimit)throw Error(tooBig);
-  return {starts,frames,seconds:frames/fps,bytes,width,height};
+  const effects=soundTimeline(clips).length;
+  return {starts,frames,seconds:frames/fps,bytes,width,height,effects};
 }
 
 async function fromMp4<T>(file:Blob,signal:AbortSignal,task:(track:InputVideoTrack)=>Promise<T>){
@@ -187,7 +189,7 @@ export async function verifyCut(movie:Blob,clips:readonly CutClip[],mix:AudioBuf
     }
     if(n!==frames)throw Error(failed);
     if(mix){
-      progress(92,'Stimme und Einsatz prüfen');
+      progress(92,'Ton und Einsatz prüfen');
       const audio=await input.getPrimaryAudioTrack();
       if(!audio)throw Error(failed);
       await checkCutAudio(audio,mix,signal);
@@ -196,13 +198,17 @@ export async function verifyCut(movie:Blob,clips:readonly CutClip[],mix:AudioBuf
   }finally{signal.removeEventListener('abort',stop);input.dispose();}
 }
 
-/** Copy H.264 access units directly. Only the optional user recording
- * passes through an encoder. Never replace, resize or drop a video frame. */
+/** Copy H.264 access units directly. Only the optional stereo mix passes
+ * through an encoder. Never replace, resize or drop a video frame. */
 export async function makeCelCut(clips:readonly CutClip[],voice:CutVoice|undefined,signal:AbortSignal,progress:Progress){
   signal.throwIfAborted();
-  const {frames,starts,width,height,seconds}=cutList(clips);
-  progress(1,voice?'Aufnahme vorbereiten':'Schnitt vorbereiten');
-  const mix=voice?await voiceForCut(voice.file,frames,starts[voice.at],signal):undefined;
+  const {frames,starts,width,height,seconds,effects}=cutList(clips);
+  progress(1,voice?'Aufnahme vorbereiten':effects?'Geräusche vorbereiten':'Schnitt vorbereiten');
+  const mix=voice?await voiceForCut(voice.file,frames,starts[voice.at],signal):effects?await freshCutMix(frames,signal):undefined;
+  if(effects&&mix){
+    progress(2,'Geräusche nach Bildnummer mischen');
+    await overlaySounds(mix,clips,Boolean(voice),signal);
+  }
   const movie=await mux(clips,frames,mix,signal,progress);
   progress(40,'Bildfolge prüfen');
   await verifyCut(movie,clips,mix,signal,progress);

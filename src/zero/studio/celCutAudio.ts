@@ -70,13 +70,26 @@ async function decodeTake(audio:InputAudioTrack,channels:number,hz:number,second
   return await awaitVideoRead(()=>context.startRendering(),signal);
 }
 
+export async function freshCutMix(frames:number,signal:AbortSignal){
+  signal.throwIfAborted();
+  const {total}=trackPlacement(frames,0,1);
+  const {canEncodeAudio}=await import('mediabunny');
+  await import('../../../lib/browserAacExport.ts');
+  if(typeof OfflineAudioContext==='undefined'||!await canEncodeAudio('aac',{numberOfChannels:2,sampleRate:rate,bitrate})){
+    throw Error('Dieser Browser kann keine AAC-Spur erzeugen. Die Originale bleiben unverändert.');
+  }
+  const context=new OfflineAudioContext(2,1,rate);
+  signal.throwIfAborted();
+  return context.createBuffer(2,total,rate);
+}
+
 /** One continuous user recording. No time stretch, looping, microphone
  * access or silent trimming. */
 export async function voiceForCut(file:File,frames:number,start:number,signal:AbortSignal){
   signal.throwIfAborted();
-  const {total}=trackPlacement(frames,start,1);
+  trackPlacement(frames,start,1);
   if(file.size<44||file.size>=20_000_000)throw Error(unsupported);
-  const {Input,BlobSource,MP4,WAVE,canEncodeAudio}=await import('mediabunny');
+  const {Input,BlobSource,MP4,WAVE}=await import('mediabunny');
   const input=new Input({source:new BlobSource(file),formats:[MP4,WAVE]});
   const stop=()=>input.dispose();
   let pcm:AudioBuffer;
@@ -96,15 +109,9 @@ export async function voiceForCut(file:File,frames:number,start:number,signal:Ab
   }catch{signal.throwIfAborted();throw Error(unsupported);}
   finally{signal.removeEventListener('abort',stop);input.dispose();}
   signal.throwIfAborted();
-  await import('../../../lib/browserAacExport.ts');
-  if(typeof OfflineAudioContext==='undefined'||!await canEncodeAudio('aac',{numberOfChannels:2,sampleRate:rate,bitrate})){
-    throw Error('Dieser Browser kann keine AAC-Spur erzeugen. Die Aufnahme bleibt unverändert.');
-  }
-  const context=new OfflineAudioContext(2,1,rate);
-  signal.throwIfAborted();
   if(![1,2].includes(pcm.numberOfChannels)||pcm.sampleRate!==rate)throw Error(unsupported);
   const {offset}=trackPlacement(frames,start,pcm.length);
-  const mix=context.createBuffer(2,total,rate);
+  const mix=await freshCutMix(frames,signal);
   let peak=0;
   for(let i=0;i<pcm.numberOfChannels;i++){
     const source=pcm.getChannelData(i);

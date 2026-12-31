@@ -1,6 +1,8 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {Clapperboard} from 'lucide-react';
 import {CelVideoPlayer} from './CelVideoPlayer.tsx';
+import {CelSoundPanel} from './CelSoundPanel.tsx';
+import type {SoundCue} from '../studio/celFoley.ts';
 import {hasCraneSample,readCraneSample} from './craneSample.ts';
 import {MAX_VIDEO_SCENES} from '../../../server/filmLimits.ts';
 import {MAX_SPOKEN_FRAME_SECONDS} from '../evolution/exportReadiness.ts';
@@ -49,6 +51,8 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
   const [notice,setNotice]=useState('');
   const [activity,setActivity]=useState<{value:number;label:string}>();
   const active=useRef<AbortController|null>(null);
+  const player=useRef<HTMLVideoElement>(null);
+  const [cutRevision,renew]=useState(0);
   useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
   const n=clips.length,current=clips[index];
   const timing=n?cutList(clips):undefined;
@@ -66,6 +70,7 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
       if(action==='remove'){
         next.splice(index,1);
         change(next,Math.max(0,Math.min(index,next.length-1)),voice);
+        renew(n=>n+1);
       }else if(action==='copy'){
         next.splice(index+1,0,{...current});
         change(next,index+1,voice);
@@ -107,6 +112,15 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
       change(next,n,voice);
       setNotice(files.length===1?'Eine Einstellung hinzugefügt.':files.length+' Einstellungen hinzugefügt.');
     });
+  }
+  function changeSounds(cues:SoundCue[]){
+    if(locked||!current)return false;
+    try{
+      const changed={...current,sounds:cues.length?cues:undefined};
+      const next=clips.slice();next[index]=changed;
+      change(next,index,voice?.start===current?{...voice,start:changed}:voice);
+      return true;
+    }catch(e){setIssue(message(e));return false;}
   }
   function record(file:File){
     if(!current||locked)return;
@@ -150,7 +164,7 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
       <Clapperboard size={22} className="shrink-0 text-[#ffc2a6]" aria-hidden="true"/>
       <span className="grow">
         <strong className="block text-white">Einstellungen zur Folge verbinden</strong>
-        <span className="text-xs text-slate-400">Originalbilder · eigene Stimme · MP4</span>
+        <span className="text-xs text-slate-400">Originalbilder · Stimme und Geräusche · MP4</span>
       </span>
       <span aria-hidden="true" className="text-lg text-slate-400">⌄</span>
     </summary>
@@ -182,7 +196,10 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
           </select>
         </label>
         <p className="text-xs leading-5 text-slate-300">Beginn bei {number(timing.starts[index]/fps)} s · {current.frames} Bilder · {number(current.frames/fps)} s</p>
-        {!activity&&<CelVideoPlayer file={current.file} name="Gewählte Einstellung" muted compact/>}
+        {!activity&&<CelVideoPlayer file={current.file} name="Gewählte Einstellung" muted compact playerRef={player}/>}
+        {timing.seconds<=MAX_SPOKEN_FRAME_SECONDS&&<CelSoundPanel key={cutRevision+'-'+index} player={player} clip={current}
+          start={timing.starts[index]} locked={locked} change={changeSounds}/>}
+        {timing.effects>0&&<p className="text-xs text-[#ffc2a6]">{timing.effects} {timing.effects===1?'Geräusch':'Geräusche'} im Film. Beim Duplizieren und Entfernen gehören sie zum Clip.</p>}
         <div className="grid grid-cols-2 gap-2">
           <button type="button" disabled={locked||index===0} className={control} onClick={()=>edit(-1)}>Früher</button>
           <button type="button" disabled={locked||index===n-1} className={control} onClick={()=>edit(1)}>Später</button>
@@ -191,7 +208,7 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
         </div>
         <div className="space-y-2 border-t border-white/10 pt-3">
           <strong className="block text-white">Eigene Stimme hinzufügen</strong>
-          <p className="text-xs leading-5 text-slate-400">Optional eine WAV- oder M4A-Aufnahme unter 20 MB. Sie beginnt mit der gewählten Einstellung. Der Rest bleibt still. Mit Ton sind bis zu {MAX_SPOKEN_FRAME_SECONDS} Sekunden möglich.</p>
+          <p className="text-xs leading-5 text-slate-400">Optional eine WAV- oder M4A-Aufnahme unter 20 MB. Sie beginnt mit der gewählten Einstellung. Mit Ton sind bis zu {MAX_SPOKEN_FRAME_SECONDS} Sekunden möglich.</p>
           <Pick text={voice?'Aufnahme wechseln':'Sprachaufnahme wählen'} locked={locked||timing.seconds>MAX_SPOKEN_FRAME_SECONDS} voice onFiles={files=>record(files[0])}/>
           {voice&&<>
             <p className="text-xs">{voice.file.name}</p>
@@ -205,7 +222,7 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
             <button type="button" disabled={locked} className={control+' w-full'} onClick={()=>change(clips,index,undefined)}>Aufnahme entfernen</button>
           </>}
         </div>
-        {!activity&&<button type="button" className={primary} disabled={locked||Boolean(voice&&timing.seconds>MAX_SPOKEN_FRAME_SECONDS)} onClick={finish}>{voice?'Folge mit Ton erstellen':'Stumme Folge erstellen'}</button>}
+        {!activity&&<button type="button" className={primary} disabled={locked||Boolean(voice&&timing.seconds>MAX_SPOKEN_FRAME_SECONDS)} onClick={finish}>{voice||timing.effects?'Folge mit Ton erstellen':'Stumme Folge erstellen'}</button>}
         {voice&&timing.seconds>MAX_SPOKEN_FRAME_SECONDS&&<p role="alert">Bitte die Folge kürzen oder die Aufnahme entfernen.</p>}
       </>}
       {activity&&<div className="space-y-2">
@@ -218,7 +235,7 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
       {result&&!activity&&<div className="space-y-2 border-t border-white/10 pt-3">
         <p className="text-xs text-emerald-100">Alle H.264-Bilddaten stimmen mit den Originalen überein.</p>
         {showResult(result)}
-        <p className="pt-2 text-xs leading-5 text-slate-300">Zum Weiterschneiden alle Teile in „Dateien“ sichern. Sie enthalten die Originalclips, die Reihenfolge und deine gewählte Tonaufnahme. Beim nächsten Öffnen unter „Schnittprojekt öffnen“ gemeinsam auswählen.</p>
+        <p className="pt-2 text-xs leading-5 text-slate-300">Zum Weiterschneiden alle Teile in „Dateien“ sichern. Sie enthalten die Originalclips, die Reihenfolge, die gesetzten Geräusche und deine gewählte Tonaufnahme. Beim nächsten Öffnen unter „Schnittprojekt öffnen“ gemeinsam auswählen.</p>
         {!backup?<button type="button" className={control+' w-full'} disabled={locked} onClick={()=>prepare()}>Schnittprojekt vorbereiten</button>:<>
           <button type="button" className={control+' w-full'} disabled={locked} onClick={()=>{
             try{

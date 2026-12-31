@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {cutList,inspectCutClip,makeCelCut,verifyCut,type CutClip} from '../src/zero/studio/celCut.ts';
 import {trackPlacement,audioEnergyMatches,voiceForCut,remainingLead,recordingCheck} from '../src/zero/studio/celCutAudio.ts';
+import {maxCues,overlaySounds,readSounds,renderSound,sounds,soundTimeline,voicePriority,type SoundCue} from '../src/zero/studio/celFoley.ts';
 import {cutFilePart,planCutFiles,readCutFiles} from '../src/zero/studio/celCutProject.ts';
 
 const one:CutClip={file:new File(['test'],'01.mp4'),width:1280,height:720,frames:240,setup:'A'};
@@ -152,4 +153,100 @@ test('cuts over one part stay under the download ceiling and reject missing, rep
   const invalid=await planCutFiles([one],undefined,testSignal);
   const part=await cutFilePart(invalid,0,testSignal);
   await assert.rejects(readCutFiles([new File([part.blob],part.name)],testSignal),/MP4/);
+});
+
+
+const foley:SoundCue={kind:'step',frame:3,pan:0,level:65};
+function stereo(frames:number){
+  const length=frames*2000;
+  const pcm=[new Float32Array(length),new Float32Array(length)];
+  return {length,pcm,numberOfChannels:2,sampleRate:48000,getChannelData:(n:number)=>pcm[n]};
+}
+test('all sound presets produce bounded finite independent mono samples up to the exact clip boundary',()=>{
+  for(const kind of Object.keys(sounds) as SoundCue['kind'][]){
+    const c={...foley,kind};
+    const a=renderSound(c,15),b=renderSound({...c,level:32,pan:39},15);
+    assert.deepEqual(a.samples,b.samples);
+    assert.ok(a.samples.length<=24000&&a.samples.length>500);
+    assert.ok(a.samples.every(v=>Number.isFinite(v)&&Math.abs(v*a.left)<=.76));
+    assert.ok(a.samples.some(v=>Math.abs(v*a.left)>.2));
+    assert.equal(a.samples[0]===0&&a.samples.at(-1)===0,true);
+    const tail=renderSound(c,4);
+    assert.equal(tail.samples.length,2000);
+    assert.ok(tail.samples.slice(0,1000).some(v=>Math.abs(v*tail.left)>.001));
+    assert.equal(tail.samples.at(-1)===0,true);
+  }
+});
+test('reject unknown or overloaded effects and never start a mix on a cancelled request',async()=>{
+  for(const patch of [{kind:'toString'},{kind:'other'},{kind:''},{level:0},{pan:101},{pan:-101},{pan:1.75},{level:Infinity},{level:101},{frame:-1},{frame:240},{frame:1.25}]){
+    assert.throws(()=>readSounds([{...foley,...patch}],240),/Geräusch/);
+  }
+  assert.throws(()=>readSounds(new Array(2),240));
+  assert.throws(()=>readSounds([null],240));
+  assert.throws(()=>readSounds([foley,{...foley,level:42}],240),/schon/);
+  assert.throws(()=>readSounds(Array.from({length:maxCues+1},(_,frame)=>({...foley,frame})),240));
+  assert.throws(()=>soundTimeline(Array(13).fill({frames:240,sounds:[foley]})),/120/);
+  assert.throws(()=>soundTimeline(Array(120).fill({frames:12,sounds:[0,1,2,3].map(frame=>({...foley,frame}))})),/Zu viele/);
+  assert.throws(()=>soundTimeline(Array(12).fill({frames:240,sounds:Array.from({length:10},(_,frame)=>({...foley,kind:'rain',frame}))})),/Zu viele/);
+  const buffer=stereo(22),controller=new AbortController();
+  const work=overlaySounds(buffer,[{frames:22,sounds:[{...foley,kind:'water',frame:0},{...foley,kind:'wind',frame:0},{...foley,pan:-85}]}],false,controller.signal);
+  controller.abort();
+  await assert.rejects(work,{name:'AbortError'});
+  await assert.rejects(overlaySounds(stereo(12),[{frames:22,sounds:[foley]}],false,testSignal),/Geräusch/);
+});
+test('sound offsets follow edits, stop at shot boundaries, preserve spatial direction and separate speech',async()=>{
+  const quiet={frames:6},loud={frames:6,sounds:[{...foley,pan:-100}]};
+  const shots=[quiet,loud,quiet,loud];
+  const events=soundTimeline(shots);
+  assert.deepEqual(events.map(x=>x.offset),[9*2000,21*2000]);
+  assert.equal(soundTimeline([loud,quiet])[0].offset,6000);
+  const mix=stereo(24);
+  await overlaySounds(mix,shots,false,testSignal);
+  const [a,b]=mix.pcm;
+  assert.ok(a.subarray(0,18000).every(v=>!v)&&a.subarray(24000,42000).every(v=>!v));
+  assert.deepEqual(a.slice(18000,24000),a.slice(42000));
+  assert.ok(a.slice(18000,20040).some(v=>Math.abs(v)>.2)&&b.every(v=>!v));
+  const take=stereo(24);
+  for(const channel of take.pcm)channel.fill(.067);
+  await overlaySounds(take,shots,true,testSignal);
+  for(let i=0;i<take.length;i++){
+    assert.ok(Math.abs(take.pcm[0][i]-.067-.32*a[i])<.00001);
+    assert.equal(take.pcm[1][i],Math.fround(.067));
+  }
+  for(const size of [1,3,7,23]){
+    const partial=stereo(size);
+    for(const channel of partial.pcm)channel.fill(.067);
+    assert.ok(voicePriority(partial.pcm[0],partial.pcm[1]).every(n=>n===1));
+  }
+  const impact=stereo(6);
+  impact.pcm.forEach(v=>v.fill(.84));
+  await overlaySounds(impact,[{frames:6,sounds:[{...foley,level:100},{...foley,level:100,kind:'land'}]}],true,testSignal);
+  const peak=Math.max(...impact.pcm[0].map(Math.abs));
+  assert.ok(peak>.879&&peak<.881);
+});
+test('sound archives bind timing to each occurrence of a clip, preserve v1 and reject wrong envelopes',async()=>{
+  const clip=await inspectCutClip(fixture('red'),testSignal);
+  const changed={...clip,sounds:[foley]};
+  const plan=await planCutFiles([clip,changed,clip],undefined,testSignal);
+  assert.equal(plan.version,'ZERO-Cut-2');
+  const muted=await planCutFiles([clip,clip,clip],undefined,testSignal);
+  assert.equal(muted.version,'ZERO-Cut-1');
+  for(const patch of [{frame:2},{level:70},{pan:-16},{kind:'land' as const}]){
+    const other=await planCutFiles([clip,{...clip,sounds:[{...foley,...patch}]},clip],undefined,testSignal);
+    assert.notEqual(other.id,plan.id);
+  }
+  assert.equal((await planCutFiles([clip,{...clip,sounds:[]},clip],undefined,testSignal)).id,muted.id);
+  assert.notEqual((await planCutFiles([clip,clip,changed],undefined,testSignal)).id,plan.id);
+  const part=await cutFilePart(plan,0,testSignal);
+  const read=await readCutFiles([new File([part.blob],part.name)],testSignal);
+  assert.deepEqual(read.clips.map(c=>c.sounds),[undefined,[foley],undefined]);
+  assert.equal((await planCutFiles(read.clips,undefined,testSignal)).id,plan.id);
+  assert.equal(cutList(read.clips).effects,1);
+  const edited=JSON.parse(await part.blob.text());
+  edited.version='ZERO-Cut-1';
+  await assert.rejects(readCutFiles([new File([JSON.stringify(edited)],part.name)],testSignal),/beschädigt/);
+  await assert.rejects(planCutFiles([{...clip,sounds:[{...foley,frame:clip.frames}]}],undefined,testSignal),/Geräusch/);
+  const fake={...clip,frames:240,sounds:[{...foley,frame:140}]};
+  const invalid=await cutFilePart(await planCutFiles([fake],undefined,testSignal),0,testSignal);
+  await assert.rejects(readCutFiles([new File([invalid.blob],invalid.name)],testSignal),/Geräusch/);
 });

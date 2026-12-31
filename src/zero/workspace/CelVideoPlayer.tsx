@@ -1,18 +1,19 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useRef,useState,type RefObject} from 'react';
 import {cutLimit} from '../studio/celCut.ts';
 import {awaitVideoRead} from '../../../lib/videoValidation.ts';
 
 type Source={file:Blob;url:string};
-type Props={file:Blob;name:string;muted:boolean;compact?:boolean};
+type Props={file:Blob;name:string;muted:boolean;compact?:boolean;playerRef?:RefObject<HTMLVideoElement|null>};
 
 /** Native playback can fail after an independent decode of the same MP4.
  * A retry only renews a disposable preview. Never alter the exported file,
  * rerun the encoder or submit a job in response to a media element event. */
-export function CelVideoPlayer({file,name,muted,compact=false}:Props){
+export function CelVideoPlayer({file,name,muted,compact=false,playerRef}:Props){
   const [source,setSource]=useState<Source>();
   const [attempt,setAttempt]=useState(0);
   const [problem,setProblem]=useState<'stalled'|'failed'>();
-  const player=useRef<HTMLVideoElement>(null);
+  const ownPlayer=useRef<HTMLVideoElement>(null);
+  const player=playerRef??ownPlayer;
   const url=source?.file===file?source.url:undefined;
   const last=useRef(file);
 
@@ -90,7 +91,7 @@ export function CelVideoPlayer({file,name,muted,compact=false}:Props){
       element.removeEventListener('canplay',ready);
       element.removeEventListener('error',failed);
     };
-  },[url]);
+  },[url,player]);
 
   return <>
     {url&&<video key={url} ref={player} aria-label={name} controls playsInline muted={muted} preload="metadata"
