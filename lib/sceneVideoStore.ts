@@ -1,3 +1,4 @@
+import { studioFetch, cloudflareClient } from './studioUpload.ts';
 const DB_NAME = 'zero-ai-studio-media';
 const STORE_NAME = 'scene-videos';
 const DB_VERSION = 1;
@@ -125,7 +126,7 @@ export async function saveSceneVideoClip(
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream', 'X-Zero-Video-Type': blob.type };
     if (jobId) headers['X-Zero-Wan-Job-Id'] = jobId;
-    const response = await fetch(
+    const response = await studioFetch(
       `/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/video`,
       { method: 'PUT', credentials: 'same-origin', headers, body: blob }
     );
@@ -234,10 +235,11 @@ export async function loadSceneVideoClip(projectId: string, sceneId: string): Pr
   if (!projectId || !sceneId) return null;
   try {
     const response = await fetch(
-      `/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/video`,
+      `/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/video` +
+        (cloudflareClient() ? '?optional=1' : ''),
       { credentials: 'same-origin', cache: 'no-store' }
     );
-    if (response.status === 404 || (response.status >= 400 && response.status < 500)) return null;
+    if (response.status === 204 || (response.status >= 400 && response.status < 500)) return null;
     if (response.ok) {
       const remote = await response.blob();
       if (remote.type.startsWith('video/') && remote.size >= 1024) {

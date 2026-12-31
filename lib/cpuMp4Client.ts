@@ -1,3 +1,4 @@
+import { studioFetch } from './studioUpload.ts';
 import { CPU_MP4_MAX_INPUT_BYTES, cpuMp4Duration } from './cpuMp4ExportPolicy.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { chooseVideoRecorder, hasExplicitAacHint } from './videoRecorderMime.ts';
@@ -25,7 +26,7 @@ export async function convertRecordedWebmOnOwnServer(blob: Blob, durationSec: nu
   cpuMp4Duration(durationSec);
   signal.throwIfAborted();
   if (!blob.size || blob.size > CPU_MP4_MAX_INPUT_BYTES) throw new Error('CPU-MP4-Eingabe überschreitet 32 MiB oder ist leer.');
-  const res = await awaitProviderResponse(() => fetch('/api/video/export/cpu', { method: 'POST', credentials: 'same-origin', signal,
+  const res = await awaitProviderResponse(() => studioFetch('/api/video/export/cpu', { method: 'POST', credentials: 'same-origin', signal,
     headers: { 'Content-Type': 'application/octet-stream', 'X-Zero-Duration': String(durationSec), 'X-Zero-Audio': hasAudio ? '1' : '0' }, body: blob }), signal);
   if (!res.ok) {
     discardProviderResponse(res);

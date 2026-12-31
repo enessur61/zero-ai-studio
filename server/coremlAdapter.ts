@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { studioSourceRoot } from './studioRoot.ts';
 
 export interface CoreMLVariantSpec {
   id: 'llama-3.2-1b-coreml' | 'llama-3.2-3b-coreml';
@@ -62,7 +63,7 @@ export interface IOSRuntimeSuiteVerification {
   notes: string;
 }
 
-const COREML_ROOT = path.resolve(process.cwd(), 'ios', 'ZeroCoreML');
+const COREML_ROOT = path.resolve(studioSourceRoot(process.cwd()), 'ios', 'ZeroCoreML');
 
 export const IOS_SWIFT_ADAPTER_IDS = new Set([
   'coreml-llama-3.2-adapter',

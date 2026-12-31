@@ -1,6 +1,7 @@
 import { requireClipByteIdentity, sameClipByteIdentity, ProjectVideoIntegrityError, type ClipByteIdentity } from './projectVideoDecodeSource.ts';
 import { productionArchiveId } from './productionSignature.ts';
 import { awaitVideoRead } from './videoValidation.ts';
+import { studioFetch } from './studioUpload.ts';
 import { awaitProviderResponse, discardProviderResponse } from '../src/zero/core/providerStream.ts';
 
 export interface ImportedSceneClip {
@@ -35,9 +36,9 @@ export async function importSceneClip(projectId: string, sceneId: string, file: 
     if (hash !== proof.sha256) throw new ProjectVideoIntegrityError('Gespeichertes KI-Ergebnis entspricht nicht den Originalbytes. Keine Reparatur oder Neuerzeugung.');
   }
   signal?.throwIfAborted();
-  const upload = () => fetcher(`/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/video`, {
+  const upload = () => studioFetch(`/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/video`, {
     method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream', 'X-Zero-Video-Type': contentType, 'X-Zero-Video-Source': productionSignature ? 'ltx' : source, ...(productionSignature && { 'X-Zero-Production-Signature': productionSignature }), ...(proof && { 'X-Zero-Repair-Sha256': proof.sha256 }) }, body: file, signal,
-  });
+  }, fetcher);
   // An aborted PUT is not proof that the server discarded it. Never retry
   // here or publish an acknowledgement after the owning project has changed.
   const response = signal ? await awaitProviderResponse(upload, signal) : await upload();

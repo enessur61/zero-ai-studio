@@ -125,6 +125,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [authEnabled, setAuthEnabled] = useState(false);
+  const [cloudflareAccess, setCloudflareAccess] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
   const [authConfigured, setAuthConfigured] = useState(true);
   const [authPassword, setAuthPassword] = useState('');
@@ -298,8 +299,10 @@ export default function App() {
           required: boolean;
           configured: boolean;
           authenticated: boolean;
+          access?: 'cloudflare';
         }>('/api/auth/status');
         if (cancelled) return;
+        setCloudflareAccess(status.access === 'cloudflare');
         setAuthEnabled(status.required);
         setAuthConfigured(status.configured);
         if (status.required && (!status.configured || !status.authenticated)) {
@@ -373,6 +376,7 @@ export default function App() {
       setAuthPassword('');
       setMobileSheetOpen(false);
       setLoading(false);
+      if (cloudflareAccess) window.location.replace('/cdn-cgi/access/logout');
     }
   }
 
@@ -492,6 +496,16 @@ export default function App() {
     );
   }
 
+  if (authRequired && cloudflareAccess) {
+    return (
+      <main className="min-h-screen flex flex-col items-center justify-center gap-5 p-6 text-center">
+        <h1 className="text-xl font-semibold">ZERO AI STUDIO</h1>
+        <p className="text-sm text-slate-300">Dein privater Zugang muss erneut bestätigt werden.</p>
+        <a className="rounded-xl bg-rose-600 px-5 py-3 text-sm font-medium" href="/">Mit Cloudflare anmelden</a>
+      </main>
+    );
+  }
+
   if (authRequired) {
     return (
       <div className="min-h-screen bg-[#090B10] text-white flex items-center justify-center p-6">
@@ -544,7 +558,7 @@ export default function App() {
           <h1 className="text-lg font-semibold text-white">Verbindungsfehler</h1>
           <p className="text-xs text-rose-300">{loadError}</p>
           <button
-            onClick={() => void loadAllData()}
+            onClick={() => window.location.reload()}
             className="min-h-[44px] px-4 rounded-xl bg-[#F43F5E] text-white text-sm font-medium"
           >
             Erneut verbinden
@@ -647,6 +661,17 @@ export default function App() {
 
         {/* Active Studio Viewport */}
         <main className="flex-1 min-w-0 p-3 sm:p-6 lg:p-8 pb-[calc(7rem+env(safe-area-inset-bottom,0px))] lg:pb-12">
+          {cloudflareAccess && activeTab === 'home' && (
+            <aside aria-label="Speicherort" className="mb-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-xs">
+              <span className="inline-flex items-center gap-2 text-slate-300">
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                Hauptstudio · Neon
+              </span>
+              <a className="inline-flex min-h-[44px] items-center text-sky-300 underline underline-offset-4" href="/film/" target="_blank" rel="noopener">
+                Offline-Editor öffnen
+              </a>
+            </aside>
+          )}
           {previewVersion && (
             <aside aria-label="Private Testversion" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-400/25 bg-sky-400/5 px-3 py-2.5">
               <div>
@@ -894,6 +919,11 @@ export default function App() {
                 );
               })}
             </div>
+            {cloudflareAccess && (
+              <a className="flex min-h-[44px] items-center justify-center rounded-xl border border-white/10 text-sm text-sky-300" href="/film/" target="_blank" rel="noopener">
+                Offline-Editor auf diesem Gerät
+              </a>
+            )}
             {authEnabled && (
               <button
                 onClick={() => void handleLogout()}

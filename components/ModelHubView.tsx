@@ -4,6 +4,7 @@ import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, Play, Power, RefreshCw, Rocket, Search } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { cloudflareClient } from '../lib/studioUpload.ts';
 import { isNativeIOSCoreMLAvailable } from '../lib/iosCoreMLBridge.ts';
 import {
   type IOSRuntimeSuiteInfo,
@@ -141,7 +142,7 @@ export function ModelHubView({
       setWebGpuLoaded(loaded.includes(selectedWebGpuModelId as typeof WEBGPU_LOCAL_MODELS[number]['modelId']));
       if (loaded.length > 0) {
         setSelectedWebGpuModelId(loaded[loaded.length - 1]);
-        for (const modelId of persisted.restored) {
+        for (const modelId of cloudflareClient() ? [] : persisted.restored) {
           webGpuProbeRef.current = false;
           await verifyAndActivateLoadedWebGpuModel(modelId);
           if (cancelled) return;
@@ -208,6 +209,15 @@ export function ModelHubView({
   );
 
   useEffect(() => {
+    if (cloudflareClient()) {
+      // Opening the hub must not advance the migrated database's revision.
+      // Only the explicit registration button may update the shared registry.
+      const request = new AbortController();
+      void apiRequest<IOSRuntimeSuiteInfo>('/api/models/ios-runtime', { signal: request.signal })
+        .then(info => { if (!request.signal.aborted) setIosRuntime(info); })
+        .catch(() => { if (!request.signal.aborted) setFeedback('iOS-Paket konnte nicht geprüft werden.'); });
+      return () => request.abort();
+    }
     void verifyAndRegisterLlama(false);
     // Run dynamic adapter verification & Llama 3.2 registration on Hub mount
     // eslint-disable-next-line react-hooks/exhaustive-deps

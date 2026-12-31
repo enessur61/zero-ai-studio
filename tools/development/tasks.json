@@ -1107,7 +1107,26 @@
         "tests/directorRoleExecution.test.ts",
         "lib/sceneVideoStore.ts",
         "src/zero/memory/previewExport.ts",
-        "tests/previewExport.test.ts"
+        "tests/previewExport.test.ts",
+        "deploy/cloudflare/assets.mjs",
+        "deploy/cloudflare/branch.sql",
+        "deploy/cloudflare/build.mjs",
+        "deploy/cloudflare/legacy-cast.sql",
+        "deploy/cloudflare/neon.mjs",
+        "deploy/cloudflare/node-http.mjs",
+        "deploy/cloudflare/package-lock.json",
+        "deploy/cloudflare/package.json",
+        "deploy/cloudflare/release-files.sql",
+        "deploy/cloudflare/shared.mjs",
+        "deploy/cloudflare/uploads.mjs",
+        "deploy/cloudflare/worker.mjs",
+        "lib/studioUpload.ts",
+        "public/sw.js",
+        "server/coremlAdapter.ts",
+        "server/studioRoot.ts",
+        "deploy/cloudflare/README.md",
+        "deploy/cloudflare/worker.test.mjs",
+        "tests/cloudflareStudio.test.mjs"
       ],
       "tests": [
         "tests/zeroGpuVideo.test.ts",
@@ -1151,7 +1170,8 @@
         "tests/verify-zero-backup.test.mjs",
         "tests/directorClipExecution.test.ts",
         "tests/directorRoleExecution.test.ts",
-        "tests/previewExport.test.ts"
+        "tests/previewExport.test.ts",
+        "tests/cloudflareStudio.test.mjs"
       ]
     },
     {

@@ -1,5 +1,5 @@
 import type { ClientBase, Pool } from 'pg';
-import { databaseTargetPolicy, type DatabaseTargetEnvironment } from './databaseTargetGuard.ts';
+import { CLOUDFLARE_ROLE, cloudflareBranch, databaseTargetPolicy, type DatabaseTargetEnvironment } from './databaseTargetGuard.ts';
 import { readConfirmedPostgresClientIdentity } from './postgresRuntimeIdentity.ts';
 
 const checkedPools = new WeakMap<Pool, string>();
@@ -12,6 +12,14 @@ export function usesRestrictedPreviewDatabase(pool: Pool): boolean {
   return checkedPools.get(pool) === 'zero_preview_recovery';
 }
 
+export function requiresExistingState(pool: Pool): boolean {
+  return usesRestrictedPreviewDatabase(pool) || usesCloudflareDatabase(pool);
+}
+
+export function usesCloudflareDatabase(pool: Pool): boolean {
+  return checkedPools.get(pool) === CLOUDFLARE_ROLE;
+}
+
 // pg-pool awaits this hook before handing out a new connection, including
 // after idle eviction, reconnects and parallel allocation. A failure discards
 // that client instead of letting it inherit the first session's approval.
@@ -21,9 +29,10 @@ export function restrictedConnectionGuard(env: DatabaseTargetEnvironment) {
   const host = env.ZERO_DB_EXPECTED_HOST, role = env.ZERO_DB_EXPECTED_ROLE;
   if (!database || !host || !role) throw new Error('ZERO-Datenbankziel: Identität unvollständig.');
   const target = { host, database, role, schema: 'public' };
+  const branch = cloudflareBranch(env);
   return async (client: ClientBase) => {
     await readConfirmedPostgresClientIdentity(client, target);
-    if (await assertRestrictedSession(client, role) !== database) {
+    if (await assertRestrictedSession(client, role, branch) !== database) {
       throw new Error('ZERO: Sitzungsziel stimmt nicht mit der freigegebenen Datenbank überein.');
     }
   };
@@ -72,7 +81,25 @@ export async function assertRuntimePrivileges(client: Pick<ClientBase, 'query'>)
   if (result.rows[0]?.privileges_ok !== true) throw new Error('ZERO: Datenbankrechte weichen von der freigegebenen Rolle ab.');
 }
 
-async function assertRestrictedSession(pool: Pick<ClientBase, 'query'>, expectedRole: string): Promise<string> {
+async function assertRestrictedSession(pool: Pick<ClientBase, 'query'>, expectedRole: string, branch?: string): Promise<string> {
+  const isolated = expectedRole === CLOUDFLARE_ROLE;
+  if (isolated !== Boolean(branch)) throw new Error('ZERO: Die Rollenbindung an den Neon-Zweig fehlt.');
+  if (isolated) {
+    // Neon makes the two cloud_admin system databases connectable for every
+    // login. Reject any other database, including one created after deployment.
+    const identity = await pool.query<{ bound: boolean }>(`
+      SELECT current_setting('neon.branch_id',true) = $1 AND branch_id = $1
+        AND current_database() = 'neondb' AND session_user = 'zero_cfl_studio'
+        AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+          WHERE n.nspname='zero_owner_security' AND c.relkind IN ('r','p','v','m','f')
+            AND (has_table_privilege(session_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+              OR has_any_column_privilege(session_user,c.oid,'INSERT,UPDATE,REFERENCES')))
+        AND NOT EXISTS (SELECT FROM pg_database d WHERE d.datallowconn AND d.datname <> current_database()
+          AND NOT (d.datname IN ('postgres','template1') AND d.datdba='cloud_admin'::regrole
+            AND d.datistemplate = (d.datname='template1'))) AS bound
+      FROM zero_owner_security.studio_target WHERE singleton`, [branch]);
+    if (identity.rows.length !== 1 || identity.rows[0]?.bound !== true) throw new Error('ZERO: Falscher Neon-Zweig.');
+  }
   const identity = await pool.query<{ safe: boolean; database_name: string }>(`
     SELECT current_database() AS database_name, (
       r.rolname = $1 AND r.rolcanlogin AND NOT r.rolinherit AND NOT r.rolsuper AND NOT r.rolbypassrls
@@ -80,12 +107,14 @@ async function assertRestrictedSession(pool: Pick<ClientBase, 'query'>, expected
       AND current_user = session_user AND current_schema() = 'public'
       AND current_setting('row_security') = 'on'
       AND r.rolname = CASE current_database()
-        WHEN 'zero_preview_recovery' THEN 'zero_preview_app' WHEN 'neondb' THEN 'zero_main_app' END
+        WHEN 'zero_preview_recovery' THEN 'zero_preview_app' WHEN 'neondb' THEN
+          CASE WHEN $2::boolean THEN 'zero_cfl_studio' ELSE 'zero_main_app' END END
       AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid)
       AND NOT has_database_privilege(r.oid, current_database(), 'CREATE,TEMPORARY')
       AND NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE has_schema_privilege(r.oid, n.oid, 'CREATE'))
       AND NOT EXISTS (SELECT 1 FROM pg_database d WHERE d.datname <> current_database()
-        AND d.datallowconn AND has_database_privilege(r.oid, d.oid, 'CONNECT'))
+        AND d.datallowconn AND has_database_privilege(r.oid, d.oid, 'CONNECT')
+        AND NOT ($2::boolean AND d.datname IN ('postgres','template1')))
       AND NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE
         (n.nspname = 'zero_trust' OR left(n.nspname, 20) = 'zero_cutover_backup_'
           OR left(n.nspname, 22) = 'zero_final_checkpoint_')
@@ -108,7 +137,7 @@ async function assertRestrictedSession(pool: Pick<ClientBase, 'query'>, expected
           AS expected(relation, policy) ON c.relname = expected.relation
         WHERE n.nspname = 'public')
     ) AS safe FROM pg_roles r WHERE r.rolname = session_user
-  `, [expectedRole]);
+  `, [expectedRole, isolated]);
   if (identity.rows[0]?.safe !== true) throw new Error('ZERO: eingeschränkte Datenbankrolle konnte nicht bestätigt werden.');
 
   await assertRuntimePrivileges(pool);
@@ -135,9 +164,9 @@ async function assertRestrictedSession(pool: Pick<ClientBase, 'query'>, expected
 }
 
 /** Only a fully verified application pool may skip startup schema writes. */
-export async function assertRestrictedDatabaseRuntime(pool: Pool, expectedRole: string): Promise<string> {
+export async function assertRestrictedDatabaseRuntime(pool: Pool, expectedRole: string, branch?: string): Promise<string> {
   checkedPools.delete(pool);
-  const name = await assertRestrictedSession(pool, expectedRole);
-  checkedPools.set(pool, name);
+  const name = await assertRestrictedSession(pool, expectedRole, branch);
+  checkedPools.set(pool, branch ? CLOUDFLARE_ROLE : name);
   return name;
 }

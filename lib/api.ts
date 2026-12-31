@@ -1,4 +1,5 @@
 import { assertPiperText } from '../src/zero/core/mediaContracts.ts';
+import { studioFetch } from './studioUpload.ts';
 import { GEMINI_CAST_TTS_MODEL, type GeminiCastVoice } from './sceneSpeech.ts';
 import type { NarratorDirection } from './narratorDirection.ts';
 const DEFAULT_REQUEST_TIMEOUT_MS = 180_000;
@@ -126,7 +127,7 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
     const key = ownsIdempotencyKey ? await getStableIdempotencyKey(url, keyBody) : undefined;
     if (key) headers.set('Idempotency-Key', key);
     controller.signal.throwIfAborted();
-    const response = await fetch(url, {
+    const response = await studioFetch(url, {
       ...requestOptions,
       headers,
       credentials: requestOptions.credentials ?? 'same-origin',

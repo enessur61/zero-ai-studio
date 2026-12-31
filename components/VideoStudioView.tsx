@@ -1,4 +1,5 @@
 import { prepareSceneImages } from '../lib/sceneImageImport.ts';
+import { cloudflareClient } from '../lib/studioUpload.ts';
 import { BodyKeyframeEditor } from './BodyKeyframeEditor.tsx';
 import { canAuthorBodyKeys, compileAuthoredBodyPrompt, type BodyKeyframeDraft } from '../lib/authoredBodyKeyframes.ts';
 import { acquireProjectVideoDecodeSource, ProjectVideoReadError, type ProjectVideoDecodeSource } from '../lib/projectVideoDecodeSource.ts';
@@ -791,6 +792,12 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
     const stillCurrent = () => active && ownsProjectOperation(projectId, generation);
     (async () => {
       try {
+        if (cloudflareClient()) {
+          const response = await fetch('/api/video/engine/status', {credentials:'same-origin',cache:'no-store'});
+          if (!response.ok) throw new Error('Status des Video-Dienstes konnte nicht geprüft werden.');
+          const state = await response.json() as { configured?: boolean };
+          if (!stillCurrent() || state.configured !== true) return;
+        }
         const jobs = await readWanJobHistory(projectId);
         if (!stillCurrent()) return;
         setWanJobHistory(jobs);

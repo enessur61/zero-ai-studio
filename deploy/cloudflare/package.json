@@ -1,0 +1,15 @@
+{
+  "name": "zero-studio-deploy",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test worker.test.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/jetbrains-mono": "6.0.2",
+    "@fontsource-variable/manrope": "6.0.0",
+    "@fontsource-variable/plus-jakarta-sans": "6.0.2",
+    "@neon/functions": "0.12.2",
+    "jose": "6.3.1"
+  }
+}

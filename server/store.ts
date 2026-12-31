@@ -2,12 +2,13 @@ import { canDispatchCloudModel } from './modelActivationPolicy.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { migrateLegacyStaticAssetPaths } from './staticAssetPaths.ts';
 import { ZERO_ADMIN_PRINCIPAL_ID, migrateProjectOwnership } from './projectIdentity.ts';
-import { usesRestrictedDatabaseRuntime, usesRestrictedPreviewDatabase } from './restrictedDatabaseRuntime.ts';
+import { usesRestrictedDatabaseRuntime, usesRestrictedPreviewDatabase, requiresExistingState } from './restrictedDatabaseRuntime.ts';
 import { createZeroPrincipalHash, projectVideoPrincipalHash } from './zeroPrincipalContext.ts';
 import { emptyContinuityState, type ContinuityState } from '../src/types/continuity.ts';
 import { validateContinuityState } from './continuity.ts';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { studioSourceRoot, studioReleaseFiles } from './studioRoot.ts';
 import type {
   AutomationRun,
   BackupConfigState,
@@ -493,14 +494,15 @@ export async function loadDb(): Promise<ZeroDatabase> {
   }
 
   try {
-    const previewRead = persistent && usesRestrictedPreviewDatabase(getPostgresPool());
+    const protectedRead = persistent && requiresExistingState(getPostgresPool());
     const stored = persistent
       ? await readPersistentState<ZeroDatabase>()
       : null;
-    // A verified recovery preview must already have its own primary row.
+    // Both recovery previews and the Cloudflare main studio have an existing row.
     // An absent or RLS-hidden row must never trigger demo initialization.
-    if (previewRead && !stored) {
-      throw new Error('ZERO Preview: Der vorhandene Datenstand ist nicht lesbar.');
+    if (protectedRead && !stored) {
+      const location = usesRestrictedPreviewDatabase(getPostgresPool()) ? 'Preview' : 'Hauptstudio';
+      throw new Error(`ZERO ${location}: Der vorhandene Datenstand ist nicht lesbar.`);
     }
     const raw = stored ? JSON.stringify(stored.payload) : persistent
       ? JSON.stringify(createDefaultDatabase())
@@ -661,7 +663,7 @@ export async function loadDb(): Promise<ZeroDatabase> {
       // Only return the object that owns this request's confirmed revision.
       // Startup, health checks and GETs may normalize older preview data in
       // memory. Only an explicit save may advance its observed revision.
-      const needsPersistence = !previewRead &&
+      const needsPersistence = !protectedRead &&
         (!stored || !isDeepStrictEqual(JSON.parse(JSON.stringify(parsed)), stored.payload));
       if (needsPersistence) {
         try {
@@ -931,7 +933,8 @@ function appZipSigningKey(): string | undefined {
 }
 
 export async function buildAppBackupZip(rootDir: string, extraFiles: Record<string, Buffer>) {
-  const archive = await buildFullProjectZip(rootDir, extraFiles);
+  const source = process.env.ZERO_NEON_FUNCTION === '1' ? await studioReleaseFiles(getPostgresPool()) : {};
+  const archive = await buildFullProjectZip(studioSourceRoot(rootDir), { ...source, ...extraFiles });
   const key = appZipSigningKey();
   return key ? signAppZip(archive, key, createZeroPrincipalHash()) : archive;
 }

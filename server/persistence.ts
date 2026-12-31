@@ -1,4 +1,4 @@
-import { restrictedConnectionGuard, usesRestrictedDatabaseRuntime } from './restrictedDatabaseRuntime.ts';
+import { restrictedConnectionGuard, usesRestrictedDatabaseRuntime, usesCloudflareDatabase } from './restrictedDatabaseRuntime.ts';
 import { createHash } from 'node:crypto';
 import { Pool } from 'pg';
 import { PersistentStateConflictError } from './persistenceErrors.ts';
@@ -145,7 +145,9 @@ export function createPostgresStateStore(database: Pool) {
   async function read<T>(): Promise<VersionedPersistentState<T> | null> {
     await ensureSchema();
     const result = await database.query<{ payload: T; revision: string }>(
-      "SELECT payload, revision FROM zero_app_state WHERE id = 'primary'"
+      usesCloudflareDatabase(database)
+        ? "SELECT payload, revision FROM zero_owner_security.studio_state WHERE id = 'primary'"
+        : "SELECT payload, revision FROM zero_app_state WHERE id = 'primary'"
     );
     const row = result.rows[0];
     return row ? { payload: row.payload, revision: Number(row.revision) } : null;
@@ -481,6 +483,7 @@ export function getPostgresPool(): Pool {
       connectionTimeoutMillis: 8_000,
       statement_timeout: 15_000,
       application_name: 'zero-ai-studio',
+      ...(process.env.ZERO_NEON_FUNCTION === '1' ? { enableChannelBinding: true } : {}),
       onConnect: restrictedConnectionGuard(process.env),
     });
     pool.on('error', (error) => {

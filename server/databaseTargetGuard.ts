@@ -1,6 +1,37 @@
 /** Read-only startup fence. It must run before any schema or persistence writes. */
 export type DatabaseTargetEnvironment = Readonly<Record<string, string | undefined>>;
 
+export const CLOUDFLARE_ROLE = 'zero_cfl_studio';
+
+// This login is exclusive to a dedicated child. Never let a Neon runtime fall
+// back to the automatic owner connection or to the conventional HTTP server.
+export function cloudflareBranch(env: DatabaseTargetEnvironment): string | undefined {
+  if (env.ZERO_NEON_FUNCTION === undefined && env.ZERO_NEON_BRANCH === undefined &&
+      env.ZERO_DB_EXPECTED_ROLE !== CLOUDFLARE_ROLE) return undefined;
+  const branch = env.ZERO_NEON_BRANCH;
+  const host = env.ZERO_DB_EXPECTED_HOST;
+  if (env.NODE_ENV !== 'production' || env.ZERO_NEON_FUNCTION !== '1' ||
+      env.ZERO_DEPLOYMENT_ROLE !== 'production' || env.ZERO_DB_RESTRICTED_RUNTIME !== 'true' ||
+      !branch || !/^br-[a-z0-9-]+$/.test(branch) || branch !== env.NEON_BRANCH_ID ||
+      env.NEON_BRANCH !== 'zero-cloudflare-main' || env.ZERO_DB_EXPECTED_ROLE !== CLOUDFLARE_ROLE ||
+      env.ZERO_DB_EXPECTED_NAME !== 'neondb' || env.ZERO_DB_EXPECTED_SCHEMA !== 'public' ||
+      !host || !/^ep-[a-z0-9-]+\.c-\d+\.eu-central-1\.aws\.neon\.tech$/.test(host) ||
+      host.includes('-pooler.') || env.PGUSER !== CLOUDFLARE_ROLE || env.PGDATABASE !== 'neondb' ||
+      env.PGHOST !== host || env.PGHOST_UNPOOLED !== host || !env.PGPASSWORD ||
+      env.DATABASE_URL !== env.DATABASE_URL_UNPOOLED || !env.DATABASE_URL ||
+      env.RENDER || env.ZERO_HTTP_TEST_HANDLER) {
+    throw new Error('ZERO: Das isolierte Neon-Ziel für Cloudflare wurde nicht bestätigt.');
+  }
+  const target = new URL(env.DATABASE_URL);
+  if (target.protocol !== 'postgresql:' || target.username !== CLOUDFLARE_ROLE ||
+      target.password !== encodeURIComponent(env.PGPASSWORD) || target.hostname !== host ||
+      target.port || target.hash || target.pathname !== '/neondb' ||
+      target.search !== '?sslmode=verify-full&channel_binding=require') {
+    throw new Error('ZERO: Unerwartete Verbindungsparameter für das Hauptstudio.');
+  }
+  return branch;
+}
+
 function configuredName(value: string | undefined): string | undefined {
   // PostgreSQL identifiers are limited to 63 bytes by default. Deliberately
   // require explicit, simple names for this operator-configured safety fence.
@@ -17,6 +48,7 @@ function isPreview(env: DatabaseTargetEnvironment): boolean {
 }
 
 export function databaseTargetPolicy(env: DatabaseTargetEnvironment): string | undefined {
+  const branch = cloudflareBranch(env);
   const role = env.ZERO_DEPLOYMENT_ROLE;
   if (role !== undefined && role !== 'production' && role !== 'preview') {
     throw new Error('ZERO-Datenbankziel: ungueltige Deployment-Rolle.');
@@ -54,7 +86,7 @@ export function databaseTargetPolicy(env: DatabaseTargetEnvironment): string | u
   if (restricted === 'true' && (
     !expectedHost || expectedSchema !== 'public' || !role ||
     expected !== (preview ? 'zero_preview_recovery' : 'neondb') ||
-    expectedRole !== (preview ? 'zero_preview_app' : 'zero_main_app') ||
+    expectedRole !== (preview ? 'zero_preview_app' : branch ? CLOUDFLARE_ROLE : 'zero_main_app') ||
     (preview && env.ZERO_PREVIEW_PRODUCTION_DB_NAME !== 'neondb')
   )) throw new Error('ZERO-Datenbankziel: ungültige Zuordnung für den eingeschränkten Betrieb.');
   if (preview) {

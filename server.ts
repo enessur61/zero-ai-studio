@@ -71,7 +71,8 @@ import { assertZeroCostProviderAllowed, getZeroCostGuardStatus, isSameOriginRequ
 import { ensureZeroCostResourceSchema, getZeroResourceOperationStatusWithPool, ZeroResourceOperationReplayError, ZeroResourceGuardError } from './server/zeroCostResourceGuard.ts';
 import { ensureZeroResourceSchema, ensureZeroResourceSchemaWithPool, reserveZeroResource, settleZeroResourceReservation, ZeroResourceIdempotencyError, ZeroResourceLimitError } from './server/zeroResourceGuard.ts';
 import { readinessForStage, type HealthReadinessStage } from './server/healthReadiness.ts';
-import { assertStartupDatabaseTarget } from './server/databaseTargetGuard.ts';
+import { assertStartupDatabaseTarget, cloudflareBranch } from './server/databaseTargetGuard.ts';
+import type { IncomingMessage, RequestListener } from 'node:http';
 import { createWanWorkerStatusPayload, isWanGpuAllowed } from './server/wanWorkerReadiness.ts';
 import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
@@ -174,6 +175,8 @@ const PORT = Number(process.env.PORT) || 3000;
 // In-process integration tests may embed the real local API. Never select
 // this path for a database, deployment, provider account or production boot.
 const embeddedTest = process.env.ZERO_HTTP_TEST_HANDLER === '1';
+const studioBranch = cloudflareBranch(process.env);
+const ownerRequests = new WeakSet<IncomingMessage>();
 if (embeddedTest && (process.env.NODE_ENV !== 'test' || process.env.ZERO_OPENCODE_ENABLED !== 'false' ||
     ['DATABASE_URL', 'RENDER', 'RENDER_SERVICE_NAME', 'RENDER_EXTERNAL_HOSTNAME', 'ZERO_DEPLOYMENT_ROLE',
      'ZERO_DB_RESTRICTED_RUNTIME', 'ZERO_ADMIN_PASSWORD', 'ZERO_SESSION_SECRET', 'HF_TOKEN',
@@ -251,6 +254,7 @@ function loginKeyDigest(address: string): string {
 }
 
 async function hasValidSession(req: express.Request): Promise<boolean> {
+  if (studioBranch) return ownerRequests.has(req);
   const cookieHeader = req.headers.cookie ?? '';
   const token = cookieHeader.split(';').map((part) => part.trim()).find((part) => part.startsWith(AUTH_COOKIE_NAME + '='))?.slice(AUTH_COOKIE_NAME.length + 1);
   if (!token) return false;
@@ -628,12 +632,14 @@ app.get('/api/auth/status', asyncRoute(async (_req, res) => {
     (ZERO_ADMIN_PASSWORD.length >= 12 && ZERO_SESSION_SECRET.length >= 32);
   res.json({
     required: IS_PRODUCTION,
+    ...(studioBranch ? { access: 'cloudflare' } : {}),
     configured,
     authenticated: !IS_PRODUCTION || (configured && await hasValidSession(_req)),
   });
 }));
 
 app.post('/api/auth/login', asyncRoute(async (req, res) => {
+  if (studioBranch) return res.status(403).json({ error: 'Bitte über Cloudflare Access anmelden.' });
   if (!IS_PRODUCTION) return res.json({ ok: true, authenticated: true });
   if (ZERO_ADMIN_PASSWORD.length < 12 || ZERO_SESSION_SECRET.length < 32) {
     return res.status(503).json({ error: 'Serveranmeldung ist noch nicht konfiguriert.' });
@@ -3845,6 +3851,7 @@ app.get('/api/projects/:id/scenes/:sceneId/video', asyncRoute(async (req, res) =
   const asset = await getProjectVideoAssetStore().openReadLatestForScene(
     req.params.id, req.params.sceneId, getProjectVideoPrincipalHash()
   );
+  if (!asset && studioBranch && req.query.optional === '1') return res.status(204).end();
   if (!asset) return res.status(404).json({ error: 'Für diese Szene ist kein gespeicherter Videoclip vorhanden.' });
   return sendProjectVideoStream(req, res, asset);
 }));
@@ -4923,20 +4930,26 @@ async function startServer() {
       if (!process.env.ZERO_DB_EXPECTED_HOST || !expectedRole || process.env.ZERO_DB_EXPECTED_SCHEMA !== 'public') {
         throw new Error('ZERO: eingeschränkter Datenbankbetrieb erfordert bestätigten Host, Login und Schema.');
       }
-      const databaseName = await assertRestrictedDatabaseRuntime(database, expectedRole);
+      const databaseName = await assertRestrictedDatabaseRuntime(database, expectedRole, studioBranch);
       const identity = await readConfirmedPostgresRuntimeIdentity(database, {
         host: process.env.ZERO_DB_EXPECTED_HOST,
         database: databaseName,
         role: expectedRole,
         schema: 'public',
       });
-      console.info('[ZERO DB] Eingeschränkte Verbindung bestätigt', identity);
+      if (!studioBranch) console.info('[ZERO DB] Eingeschränkte Verbindung bestätigt', identity);
     }
     await database.query('SELECT 1');
     await ensureZeroCostResourceSchema(database);
     await ensurePostgresSchema();
     await authStore().ensureSchema();
     await ensureZeroResourceSchemaWithPool(database);
+    // Neon Functions serve a verified existing database. No DDL, clean-up,
+    // background queue, file backend or listening socket on cold starts.
+    if (studioBranch) {
+      await loadDb();
+      return;
+    }
     await ensureWanJobReservationSchemaWithPool(database);
     await ensurePiperResultSchema();
     await ensureProjectDeletionIdempotencySchema();
@@ -4968,7 +4981,17 @@ async function startServer() {
 
 export const localTestHandler = embeddedTest ? app : undefined;
 export const localTestVoice = embeddedTest ? registerStudioPiper : undefined;
-if (!embeddedTest) void startServer().catch((error) => {
+// Invoked in-process only by the authenticated Neon Function. The session is
+// attached to the request identity, never to a user-supplied header or cookie.
+export async function cloudflareStudioListener(): Promise<RequestListener> {
+  if (!studioBranch || embeddedTest || !IS_PRODUCTION) throw new Error('Kein isoliertes Cloudflare-Studio.');
+  await startServer();
+  return (req, res) => {
+    ownerRequests.add(req);
+    app(req, res);
+  };
+}
+if (!embeddedTest && !studioBranch) void startServer().catch((error) => {
   console.error('[ZERO STARTUP] Server initialization failed:', error);
   process.exitCode = 1;
 });
