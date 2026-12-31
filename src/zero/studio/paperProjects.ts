@@ -89,7 +89,20 @@ async function storeChecked(store:FilmBooks,entry:Edition,blob:Blob,signal:Abort
   return result;
 }
 
-export type TransferReport={added:number;existing:number;failed:string[];remaining:number;full:boolean};
+type StorageIssue='quota'|'unavailable';
+export type TransferReport={added:number;existing:number;failed:string[];remaining:number;stopped?:StorageIssue};
+
+// Some WebKit profiles allow opening and reading the database but fail
+// when persisting a Blob. This is not evidence that the file is damaged.
+export function projectStorageIssue(error:unknown):StorageIssue|undefined{
+  if(!error||typeof error!=='object'||!('name' in error))return;
+  switch(error.name){
+    case 'QuotaExceededError':return 'quota';
+    case 'UnknownError':case 'SecurityError':case 'NotAllowedError':case 'InvalidStateError':
+    case 'DataCloneError':case 'ReadOnlyError':case 'NotSupportedError':case 'AbortError':
+      return 'unavailable';
+  }
+}
 
 // A change of origin creates a new local library. Accept only the files
 // the owner picked. The original, fully verified package stays byte-exact,
@@ -100,7 +113,7 @@ async function importEntry(file:File,signal:AbortSignal,progress:Progress){
 }
 
 export async function importEditions(store:FilmBooks,files:readonly File[],signal:AbortSignal,progress:Progress=()=>{}){
-  const report:TransferReport={added:0,existing:0,failed:[],remaining:files.length,full:false};
+  const report:TransferReport={added:0,existing:0,failed:[],remaining:files.length};
   signal.throwIfAborted();
   // Decode and verify one project at a time. A corrupt file must not
   // invalidate good neighbours or replace the active book.
@@ -122,10 +135,8 @@ export async function importEditions(store:FilmBooks,files:readonly File[],signa
       if(created)report.added++;else report.existing++;
     }catch(error){
       signal.throwIfAborted();
-      if(error&&typeof error==='object'&&'name' in error&&error.name==='QuotaExceededError'){
-        report.full=true;
-        break;
-      }
+      const issue=projectStorageIssue(error);
+      if(issue){report.stopped=issue;break;}
       report.failed.push(file.name);
     }
     report.remaining--;

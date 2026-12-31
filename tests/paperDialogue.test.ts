@@ -728,7 +728,7 @@ test('moving addresses preserves native files, distinct edits and the selected e
   damaged[damaged.length-4]^=1;
   const result=await importEditions(shelf,[files[0],new File(['{}'],'alt.zero'),files[1],files[2],
     new File([damaged],'kaputt.zero'),files[3],new File([original.blob],'anderer Name.zero')],signal);
-  assert.deepEqual(result,{added:4,existing:1,failed:['alt.zero','kaputt.zero'],full:false,remaining:0});
+  assert.deepEqual(result,{added:4,existing:1,failed:['alt.zero','kaputt.zero'],remaining:0});
   assert.equal(records.size,4);
   for(const item of packages){
     const stored=records.get(item.id)!;
@@ -742,7 +742,7 @@ test('moving addresses preserves native files, distinct edits and the selected e
   assert.deepEqual(restored.book.credits,next.book.credits);
   assert.deepEqual(restored.others[0].credits,first.book.credits);
   assert.equal((await openEdition(shelf,records.get(changed.id)!.entry,signal)).book.light,'night');
-  assert.deepEqual(await importEditions(shelf,files,signal),{added:0,existing:4,failed:[],full:false,remaining:0});
+  assert.deepEqual(await importEditions(shelf,files,signal),{added:0,existing:4,failed:[],remaining:0});
 });
 
 test('transfer never replaces or reports success for an unreadable earlier copy',async()=>{
@@ -753,7 +753,7 @@ test('transfer never replaces or reports success for an unreadable earlier copy'
   const broken=new Blob(['unlesbar']);
   records.get(entry.id)!.blob=broken;
   assert.deepEqual(await importEditions(shelf,[file],signal),
-    {added:0,existing:0,failed:['Original.zero'],remaining:0,full:false});
+    {added:0,existing:0,failed:['Original.zero'],remaining:0});
   assert.equal(records.get(entry.id)!.blob,broken);
   assert.equal(records.get(entry.id)!.entry.stamp,entry.stamp);
 });
@@ -770,7 +770,7 @@ test('transfer stops on quota or cancellation and can resume with the same files
     if(++writes===2)throw new DOMException('Full','QuotaExceededError');
     return shelf.add(...args);
   }};
-  assert.deepEqual(await importEditions(limited,files,signal),{added:1,existing:0,failed:[],remaining:2,full:true});
+  assert.deepEqual(await importEditions(limited,files,signal),{added:1,existing:0,failed:[],remaining:2,stopped:'quota'});
   assert.equal(writes,2);
   assert.equal(records.size,1);
   const stop=new AbortController();
@@ -779,6 +779,21 @@ test('transfer stops on quota or cancellation and can resume with the same files
   }),{name:'AbortError'});
   assert.equal(records.size,2);
   await assert.rejects(importEditions(shelf,files,AbortSignal.abort()),{name:'AbortError'});
-  assert.deepEqual(await importEditions(shelf,files,signal),{added:1,existing:2,failed:[],remaining:0,full:false});
+  assert.deepEqual(await importEditions(shelf,files,signal),{added:1,existing:2,failed:[],remaining:0});
   assert.equal(records.size,3);
+});
+
+test('a browser refusing Blob storage stops a transfer without blaming valid files',async()=>{
+  const {shelf,records}=shelfFixture();
+  const item=await saveDialogue(newProduction(starting),signal);
+  const file=new File([item.blob],'Kopie.zero');
+  for(const name of ['UnknownError','SecurityError','NotAllowedError','DataCloneError','InvalidStateError']){
+    let attempts=0;
+    const refused={...shelf,async add(){attempts++;throw new DOMException('Cannot persist this Blob',name);}};
+    const report=await importEditions(refused,[new File(['{}'],'alt.zero'),file,file],signal);
+    assert.deepEqual(report,{added:0,existing:0,failed:['alt.zero'],remaining:2,stopped:'unavailable'});
+    assert.equal(attempts,1);
+    assert.equal(records.size,0);
+  }
+  assert.deepEqual(await importEditions(shelf,[file],signal),{added:1,existing:0,failed:[],remaining:0});
 });

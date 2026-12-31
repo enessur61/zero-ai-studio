@@ -3,7 +3,7 @@ import {Archive,BookOpen,ChevronLeft,Download,FolderOpen,Import,Plus,Trash2} fro
 import {filmBooks,type Catalog,type Edition} from '../memory/filmBooks.ts';
 import {locations} from '../studio/paperDialogue.ts';
 import {lights} from '../studio/paperPerformance.ts';
-import {importEditions,newProduction,openEdition,readProjectFile,rememberEdition,verifiedEdition,
+import {importEditions,newProduction,openEdition,projectStorageIssue,readProjectFile,rememberEdition,verifiedEdition,
   type Opening,type TransferReport} from '../studio/paperProjects.ts';
 import type {Collection} from '../studio/paperSeries.ts';
 
@@ -20,8 +20,11 @@ const initial:Opening={title:'',series:'',raw:'',light:'dawn',setting:'quay'};
 const stamp=(time:number)=>new Date(time).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'medium'});
 const size=(n:number)=>n<1000000?Math.ceil(n/1000)+' kB':(n/1000000).toLocaleString('de-DE',{maximumFractionDigits:2})+' MB';
 
+const unavailable='Speichern in diesem Browser ist gerade nicht möglich. Nutze auf dem iPhone das Home-Symbol oder ein normales Safari-Fenster.';
 function reason(error:unknown){
-  if(error instanceof Error&&error.name==='QuotaExceededError')return 'Auf diesem Gerät ist zu wenig Speicher frei. Sichere dein Projekt in „Dateien“.';
+  const issue=projectStorageIssue(error);
+  if(issue==='quota')return 'Auf diesem Gerät ist zu wenig Speicher frei. Sichere dein Projekt in „Dateien“.';
+  if(issue)return unavailable+' Sichere dein Projekt in „Dateien“.';
   if(error instanceof Error&&error.name==='Error')return error.message;
   return 'Der Gerätespeicher ist gerade nicht verfügbar. Sichere dein Projekt in „Dateien“.';
 }
@@ -95,12 +98,14 @@ export function FilmProjects({page,change,collection,current,disabled,run,choose
     if(!files.length)return;
     receipt(undefined);confirm(undefined);prepare(undefined);
     work('Fassungen importieren',async(signal,progress)=>{
+      let result:TransferReport|undefined;
       try{
-        const result=await importEditions(shelf,files,signal,progress);
+        result=await importEditions(shelf,files,signal,progress);
         signal.throwIfAborted();receipt(result);
       }finally{
         // Even when stopped, earlier atomic imports may have completed.
-        show(await shelf.list());
+        try{show(await shelf.list());}
+        catch(error){show(undefined);if(!result?.stopped)throw error;}
       }
     });
   }
@@ -202,7 +207,9 @@ export function FilmProjects({page,change,collection,current,disabled,run,choose
       {children}
       {transfer&&<div role="status" className={'space-y-1 rounded-lg bg-black/20 p-3 '+text}>
         <p className="text-emerald-200">{transfer.added} neu · {transfer.existing} bereits vorhanden</p>
-        {transfer.full&&<p className="text-amber-100">Speicher voll. {transfer.remaining} noch ausstehend. Du kannst dieselben Dateien später erneut auswählen.</p>}
+        {transfer.stopped&&<p className="text-amber-100">
+          {transfer.stopped==='quota'?'Speicher voll.':unavailable} {transfer.remaining} noch ausstehend. Behalte die Originale in „Dateien“. Du kannst sie später erneut auswählen.
+        </p>}
         {transfer.failed.length>0&&<div className="text-amber-100">
           <p>{transfer.failed.length} nicht bestätigt. Bewahre die Originale auf.</p>
           <ul className="max-h-24 list-inside list-disc overflow-y-auto">{transfer.failed.map((name,i)=>
