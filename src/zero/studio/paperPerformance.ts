@@ -1,4 +1,4 @@
-import {fps} from './celAnimation.ts';
+import {fps,frameLimit} from './celAnimation.ts';
 import {rate} from './celCutAudio.ts';
 import {readSounds,type SoundKind} from './celFoley.ts';
 import {createSpectrumReader,articulateMouth} from './speechSpectrum.ts';
@@ -75,7 +75,7 @@ export function lips(s:AnimeSettings,frame:number,guide?:readonly Shape[]){
 type Voice=Pick<AudioBuffer,'sampleRate'|'numberOfChannels'|'length'|'getChannelData'>;
 export function mouthGuide(mix:Voice,frames:number):Shape[]{
   const stride=rate/fps;
-  if(!Number.isInteger(frames)||frames<1||frames>6*fps||mix.sampleRate!==rate||mix.length!==frames*stride||
+  if(!Number.isInteger(frames)||frames<1||frames>frameLimit||mix.sampleRate!==rate||mix.length!==frames*stride||
     ![1,2].includes(mix.numberOfChannels))throw Error(invalidTake);
   const channels=Array.from({length:mix.numberOfChannels},(_,c)=>mix.getChannelData(c));
   if(channels.some(s=>!(s instanceof Float32Array)||s.length!==mix.length))throw Error(invalidTake);

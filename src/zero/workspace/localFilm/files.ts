@@ -9,7 +9,7 @@ const maximum=8*1024*1024;
 // This reader only takes the bundled, build-time sample manifest. A project
 // selected in Files goes directly to readCutFiles, with no network path.
 async function partOf(part:Part,signal:AbortSignal){
-  if(!/^sample\/(film|project)-[0-9]+\.bin$/.test(part.file)||
+  if(!/^sample\/(film|project|episode)-[0-9]+\.bin$/.test(part.file)||
     !Number.isSafeInteger(part.bytes)||part.bytes<=0||part.bytes>maximum)throw Error(unavailable);
   const response=await fetch('./'+part.file,{
     mode:'same-origin',credentials:'same-origin',redirect:'error',cache:'no-store',signal,

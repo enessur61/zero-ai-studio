@@ -8,7 +8,9 @@ const name=prefix+RELEASE.id;
 const files=new Map(RELEASE.files.map(file=>[new URL(file.path,scope).href,file]));
 const index=new URL('index.html',scope).href;
 const media=[...files].filter(([,file])=>file.media);
-const core=[...files].filter(([,file])=>!file.media);
+const speech=[...files].filter(([,file])=>file.speech);
+const stories=[...files].filter(([,file])=>file.story);
+const core=[...files].filter(([,file])=>!file.media&&!file.speech&&!file.story);
 
 function reason(error){
   if(error?.name==='QuotaExceededError')return 'quota';
@@ -46,7 +48,7 @@ async function verified(file,stream){
 
 async function unpack(file){
   if(typeof DecompressionStream==='undefined')throw Error('unsupported');
-  if(file.media||!Object.hasOwn(KIT,file.path))throw Error('format');
+  if(file.media||file.speech||file.story||!Object.hasOwn(KIT,file.path))throw Error('format');
   const data=Uint8Array.from(atob(KIT[file.path]),c=>c.charCodeAt(0));
   const body=new Response(data).body.pipeThrough(new DecompressionStream('gzip'));
   return verified(file,body);
@@ -70,7 +72,7 @@ async function download(url,file){
 async function prepare(store,group,existing,port){
   for(const [url,file] of group){
     if(existing.has(url))continue;
-    await store.put(url,file.media?await download(url,file):await unpack(file));
+    await store.put(url,file.media||file.speech?await download(url,file):await unpack(file));
     existing.add(url);
     port?.postMessage({done:group.filter(([path])=>existing.has(path)).length,total:group.length});
   }
@@ -92,9 +94,28 @@ self.addEventListener('install',event=>{
     }
   })());
 });
+// A verified film may already be on the device. Move only known sample
+// blocks through the same bounded digest check as a download. If storage
+// runs out, keep the old copy. Unrelated projects never enter this cache.
+async function inheritExample(previous,store){
+  for(const [url,file] of [...media,...speech,...stories]){
+    const old=await caches.match(url,{cacheName:previous});
+    if(!old?.body||old.status!==200)continue;
+    let copy;
+    try{copy=await verified(file,old.body);}
+    catch(error){if(error?.message==='format')continue;throw error;}
+    await store.put(url,copy);
+  }
+}
 self.addEventListener('activate',event=>{
   event.waitUntil((async()=>{
-    for(const key of await caches.keys())if(key.startsWith(prefix)&&key!==name)await caches.delete(key);
+    const store=await caches.open(name);
+    for(const key of await caches.keys())if(key.startsWith(prefix)&&key!==name){
+      try{
+        await inheritExample(key,store);
+        await caches.delete(key);
+      }catch{/* The installed core works even if sample migration was interrupted. */}
+    }
     await self.clients.claim();
   })());
 });
@@ -112,9 +133,11 @@ self.addEventListener('message',event=>{
     if(event.data.repair===true)await prepare(store,core,present,port);
     const ready=core.every(([url])=>present.has(url));
     if(ready&&event.data.example===true)await prepare(store,media,present,port);
+    if(ready&&event.data.speech===true)await prepare(store,speech,present,port);
     const keys=new Set((await store.keys()).map(key=>key.url));
     port.postMessage({
       ready:core.every(([url])=>keys.has(url)),id:RELEASE.id,
+      speech:speech.length>0&&speech.every(([url])=>keys.has(url)),
       example:media.length>0&&media.every(([url])=>keys.has(url)),
     });
   })().catch(error=>port.postMessage({ready:false,reason:reason(error)})));
@@ -123,7 +146,10 @@ self.addEventListener('message',event=>{
 self.addEventListener('fetch',event=>{
   const request=event.request;
   if(request.method!=='GET'||request.headers.has('range'))return;
-  const key=request.url===scope?index:request.url;
+  // WebKit can include the in-page fragment on a cold launch. Only the
+  // explicit versioned entry is an alias. Ignore all other query strings.
+  const path=request.url.split('#',1)[0];
+  const key=path===scope||path===index+'?dialog=40'?index:path;
   const file=files.get(key);
   if(!file)return;
   event.respondWith((async()=>{
@@ -133,6 +159,12 @@ self.addEventListener('fetch',event=>{
     // Explicit, one-off playback does not opt in to retaining the example.
     // The editor separately verifies the part and the final joined file.
     if(file.media)return fetch(request);
+    if(file.speech)return download(key,file);
+    if(file.story){
+      const checked=await download(key,file);
+      try{await (await caches.open(name)).put(key,checked.clone());}catch{}
+      return checked;
+    }
     const restored=await unpack(file);
     try{await (await caches.open(name)).put(key,restored.clone());}catch{}
     return restored;

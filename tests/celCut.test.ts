@@ -6,7 +6,7 @@ import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {cutList,inspectCutClip,makeCelCut,verifyCut,type CutClip} from '../src/zero/studio/celCut.ts';
-import {trackPlacement,audioEnergyMatches,voiceForCut,remainingLead,recordingCheck} from '../src/zero/studio/celCutAudio.ts';
+import {rate,trackPlacement,audioEnergyMatches,voiceForCut,remainingLead,recordingCheck} from '../src/zero/studio/celCutAudio.ts';
 import {maxCues,overlaySounds,readSounds,renderSound,sounds,soundTimeline,voicePriority,type SoundCue} from '../src/zero/studio/celFoley.ts';
 import {planCutFiles,readCutFiles} from '../src/zero/studio/celCutProject.ts';
 
@@ -235,6 +235,25 @@ test('sound offsets follow edits, stop at shot boundaries, preserve spatial dire
   const peak=Math.max(...impact.pcm[0].map(Math.abs));
   assert.ok(peak>.879&&peak<.881);
 });
+test('the same picture can carry distinct lines and subtitle-only projects keep the exact order',async()=>{
+  const clip=await inspectCutClip(fixture('red'),testSignal);
+  const a={...clip,line:{role:'A',text:'Erster Satz.',offset:0}};
+  const b={...clip,line:{role:'B',text:'Noch einmal?',offset:0},sounds:[foley]};
+  const plan=await planCutFiles([a,b,a,clip],undefined,testSignal);
+  assert.equal(plan.version,'ZERO-Cut-3');
+  const opened=await readCutFiles([new File([plan.blob],plan.name)],testSignal);
+  assert.deepEqual(opened.clips.map(c=>c.line),[a.line,b.line,a.line,undefined]);
+  assert.equal((await planCutFiles(opened.clips,undefined,testSignal)).id,plan.id);
+  assert.notEqual((await planCutFiles([b,a,a,clip],undefined,testSignal)).id,plan.id);
+  assert.ok(plan.blob.size<clip.file.size*2);
+  const mixed={...a,line:{...a.line,file:new File([new Uint8Array(150)],'voice.wav')}};
+  await assert.rejects(planCutFiles([mixed],{file:mixed.line.file,at:0},testSignal),/durchgehende/);
+  const staged=await planCutFiles([mixed],undefined,testSignal);
+  const bytes=new Uint8Array(await staged.blob.arrayBuffer());
+  bytes[bytes.length-1]^=1;
+  await assert.rejects(readCutFiles([new File([bytes],staged.name)],testSignal),/beschädigt/);
+});
+
 test('sound archives bind timing to each occurrence of a clip, preserve v1 and reject wrong envelopes',async()=>{
   const clip=await inspectCutClip(fixture('red'),testSignal);
   const changed={...clip,sounds:[foley]};
@@ -263,4 +282,27 @@ test('sound archives bind timing to each occurrence of a clip, preserve v1 and r
   const fake={...clip,frames:240,sounds:[{...foley,frame:140}]};
   const invalid=await planCutFiles([fake],undefined,testSignal);
   await assert.rejects(readCutFiles([new File([invalid.blob],invalid.name)],testSignal),/Geräusch/);
+});
+
+test('short dialogue keeps effects out of the first syllable and returns to a full bed after the release',async()=>{
+  const pcm=stereo(36);
+  for(const a of pcm.pcm)a.fill(.055,rate*.4,rate*.7);
+  const normal=voicePriority(pcm.pcm[0],pcm.pcm[1]);
+  const dialog=voicePriority(pcm.pcm[0],pcm.pcm[1],true);
+  assert.equal(normal[35],0);
+  assert.ok(dialog[35]>.25&&dialog[39]>.8);
+  assert.ok(dialog[84]>normal[84]+.25);
+  assert.equal(dialog[119],0);
+  const scene={frames:36,sounds:[{kind:'wind' as const,frame:0,pan:0,level:65}]};
+  const take=stereo(36);
+  for(const a of take.pcm)a.fill(.055,rate*.4,rate*.7);
+  await overlaySounds(take,[{...scene,line:{file:new File([],'speech.wav')}}],true,testSignal);
+  await overlaySounds(pcm,[scene],true,testSignal);
+  let a=0,b=0;
+  for(let i=rate*.41;i<rate*.69;i++){
+    a+=Math.abs(take.pcm[0][i]-.055);
+    b+=Math.abs(pcm.pcm[0][i]-.055);
+  }
+  assert.ok(b>0&&a>.499*b&&a<.501*b);
+  assert.deepEqual(take.pcm[1].slice(rate*1.25),pcm.pcm[1].slice(rate*1.25));
 });

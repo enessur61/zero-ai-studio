@@ -15,7 +15,7 @@ export const issues={
   check:'Die gespeicherte Fassung konnte nicht bestätigt werden. Wähle „Erneut versuchen“ mit Internetzugang.',
 };
 type Issue=keyof typeof issues;
-type Installation=Saved&{id?:string;reason?:Issue};
+type Installation=Saved&{id?:string;reason?:Issue;speech?:boolean};
 const scope=new URL('./',location.href).href;
 const worker=new URL('offline.js',scope).href;
 
@@ -34,16 +34,16 @@ function deadline<T>(task:Promise<T>,ms:number){
   });
 }
 
-function status(active:ServiceWorker,mode:Mode,progress:(value:string)=>void):Promise<Installation>{
+function status(active:ServiceWorker,mode:Mode|'speech',progress:(value:string)=>void):Promise<Installation>{
   return new Promise((resolve,reject)=>{
     const {port1,port2}=new MessageChannel();
     const expire=()=>{port1.close();reject(Error('timeout'));};
-    let timer=setTimeout(expire,mode==='sample'?60000:12000);
+    let timer=setTimeout(expire,mode==='sample'||mode==='speech'?60000:12000);
     port1.onmessage=event=>{
       const {done,total}=event.data??{};
       clearTimeout(timer);
-      if(Number.isInteger(done)&&Number.isInteger(total)&&mode==='sample'){
-        progress('Beispiel · '+done+' von '+total);
+      if(Number.isInteger(done)&&Number.isInteger(total)&&(mode==='sample'||mode==='speech')){
+        progress((mode==='sample'?'Beispiel · ':'Sprechprobe · ')+done+' von '+total);
         timer=setTimeout(expire,60000);
         return;
       }
@@ -54,7 +54,7 @@ function status(active:ServiceWorker,mode:Mode,progress:(value:string)=>void):Pr
     port1.onmessageerror=()=>{clearTimeout(timer);port1.close();reject(Error('check'));};
     try{
       active.postMessage({type:'ZERO_FILM_STATUS',entry:import.meta.url,
-        repair:mode==='install',example:mode==='sample'},[port2]);
+        repair:mode==='install',example:mode==='sample',speech:mode==='speech'},[port2]);
     }catch(error){clearTimeout(timer);port1.close();reject(error);}
   });
 }
@@ -130,6 +130,17 @@ async function verifyControl(id:string){
   if(!(await response.text()).includes('id="root"'))throw Error('format');
 }
 
+/** Only explicitly requested speech files are added to an already installed
+ * offline copy. A window without a worker can run directly from its origin. */
+export async function prepareSpeech(progress:(label:string)=>void){
+  const active=navigator.serviceWorker?.controller;
+  if(!active||active.scriptURL!==worker)return;
+  const result=await status(active,'speech',progress);
+  if(result.reason==='version'&&navigator.onLine)return;
+  if(result.reason)throw Error(issues[result.reason]);
+  if(!result.speech)throw Error('Das Sprachpaket fehlt. Bitte einmal mit Internet laden.');
+}
+
 export async function setup(mode:Mode,progress:(value:string)=>void):Promise<Saved>{
   if(!window.isSecureContext||!('serviceWorker' in navigator)||!('caches' in window)||
     typeof DecompressionStream==='undefined'||!globalThis.crypto?.subtle)throw Error('unsupported');
@@ -143,6 +154,12 @@ export async function setup(mode:Mode,progress:(value:string)=>void):Promise<Sav
   if(reg.active.state!=='activated')await activated(reg,reg.active);
   if(mode==='install')progress('Start prüfen …');
   const result=await status(reg.active,mode,progress);
+  if(result?.reason==='version'&&mode==='inspect'&&navigator.onLine&&!reg.waiting&&!reg.installing){
+    // A previous offline worker can serve the old index for a normal launch.
+    // The versioned link opens the new editor immediately. Queue its worker
+    // without replacing an open project or forcing another window to reload.
+    await deadline(reg.update(),60000).catch(()=>{throw Error('network');});
+  }
   if(result?.reason)throw Error(result.reason);
   if(!result?.ready||!result.id)throw Error('check');
   await verifyControl(result.id);

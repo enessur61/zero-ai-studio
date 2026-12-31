@@ -312,7 +312,7 @@ export function AnimeScenePanel({disabled,onBusy,canTransfer,onTransfer,onCut,sh
         <button type="button" className={button+' w-full'} disabled={locked} onClick={()=>onCut({
           movie:ready.silent.movie,sounds:animeSounds(s),voice,
         })}>Zum Schnitt mit dieser Szene</button>
-        <p className={text}>Tippe im Schnitt auf „Anime-Szene anhängen“. So bleiben die Geräusche einzeln bearbeitbar. Pro Folge ist eine Sprachaufnahme möglich.</p>
+        <p className={text}>Tippe im Schnitt auf „Anime-Szene anhängen“. So bleiben die Geräusche einzeln bearbeitbar. Die Aufnahme bleibt mit dieser Einstellung verbunden.</p>
       </>}
       {ready&&<button type="button" className={button+' w-full'} disabled={locked||!canTransfer}
         onClick={()=>onTransfer(ready)}>Einzelzeichnungen bearbeiten</button>}

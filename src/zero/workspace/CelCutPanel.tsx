@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState,type ComponentType,type ReactNode,type Ref} from 'react';
 import {Clapperboard} from 'lucide-react';
+import {VoicePreview} from './VoicePreview.tsx';
 import {CelVideoPlayer} from './CelVideoPlayer.tsx';
 import {CelSoundPanel} from './CelSoundPanel.tsx';
 import type {SoundCue} from '../studio/celFoley.ts';
@@ -10,7 +11,8 @@ import {MAX_VIDEO_EXPORT_BYTES} from '../../../lib/videoValidation.ts';
 import {cutTooLarge,cutList,inspectCutClip,makeCelCut,type CutClip} from '../studio/celCut.ts';
 import {fps} from '../studio/celAnimation.ts';
 import {planCutFiles,readCutFiles} from '../studio/celCutProject.ts';
-import {voiceForCut} from '../studio/celCutAudio.ts';
+import {voiceForCut,decodeCutVoice} from '../studio/celCutAudio.ts';
+import {checkLines,clipVoices,dialogueSrt,readableLine,type ClipLine} from '../studio/celLines.ts';
 import {triggerBrowserDownload} from '../../../lib/videoExport.ts';
 
 type Movie=Awaited<ReturnType<typeof makeCelCut>>;
@@ -21,7 +23,7 @@ export type CutExample={
   Card:ComponentType<{open:()=>void;locked:boolean}>;
   read:(signal:AbortSignal)=>Promise<File>;
 };
-type Props={example?:CutExample;disabled:boolean;latest?:Blob;anime?:AnimeClip;target?:Ref<HTMLDetailsElement>;onBusy:(busy:boolean)=>void;showResult:(movie:Movie)=>ReactNode};
+type Props={example?:CutExample;disabled:boolean;latest?:Blob;anime?:AnimeClip;dialogue?:readonly CutClip[];target?:Ref<HTMLDetailsElement>;onBusy:(busy:boolean)=>void;showResult:(movie:Movie)=>ReactNode};
 const control='min-h-11 rounded-lg border border-white/15 bg-white/[.04] px-2 py-2 text-xs font-medium text-slate-100 disabled:opacity-40';
 const primary='min-h-12 w-full rounded-lg bg-[#ffc2a6] px-3 py-2 text-sm font-semibold text-[#241627] disabled:opacity-40';
 const dropdown='mt-1 min-h-11 w-full min-w-0 max-w-full truncate rounded-lg bg-slate-800 px-2 text-base text-white';
@@ -39,17 +41,8 @@ function Pick({text,locked,voice,onFiles}:{text:string;locked:boolean;voice?:boo
   </label>;
 }
 
-function VoicePreview({file}:{file:File}){
-  const [url,setUrl]=useState('');
-  useEffect(()=>{
-    const next=URL.createObjectURL(file);
-    setUrl(next);
-    return ()=>URL.revokeObjectURL(next);
-  },[file]);
-  return url?<audio aria-label="Eigene Aufnahme" controls preload="metadata" className="max-w-full w-full" src={url}/>:null;
-}
 
-export function CelCutPanel({example,disabled,latest,anime,target,onBusy,showResult}:Props){
+export function CelCutPanel({example,disabled,latest,anime,dialogue,target,onBusy,showResult}:Props){
   const [clips,setClips]=useState<CutClip[]>([]);
   const [index,setIndex]=useState(0);
   const [voice,setVoice]=useState<Voice>();
@@ -64,10 +57,14 @@ export function CelCutPanel({example,disabled,latest,anime,target,onBusy,showRes
   useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
   const n=clips.length,current=clips[index];
   const timing=n?cutList(clips):undefined;
+  const recordings=checkLines(clips,Boolean(voice));
+  const [name,setName]=useState('');
+  useEffect(()=>{setName('');},[index,current?.file]);
   const locked=Boolean(activity)||disabled;
   const max=n>=MAX_VIDEO_SCENES;
   function change(next:CutClip[],pos:number,take:Voice|undefined){
     if(next.length)cutList(next);
+    checkLines(next,Boolean(take));
     if(take&&!next.includes(take.start))throw Error('Wähle für den Ton erst einen anderen Start oder entferne die Aufnahme.');
     setClips(next);setIndex(pos);setVoice(take);setIssue('');setNotice('');setResult(undefined);setBackup(undefined);
   }
@@ -124,14 +121,57 @@ export function CelCutPanel({example,disabled,latest,anime,target,onBusy,showRes
   function appendAnime(){
     if(!anime||locked||max)return;
     void run(async(signal,progress)=>{
-      if(voice&&anime.voice)throw Error('Die Folge hat bereits eine Aufnahme. Sichere den Schnitt oder wähle eine Szene ohne zweite Stimme.');
+      if(voice&&anime.voice)throw Error('Entferne zuerst die durchgehende Aufnahme oder hänge die Szene ohne Sprachaufnahme an.');
       progress(20,'Anime-Szene prüfen');
       const file=new File([anime.movie],'Nao-'+label(n)+'.mp4',{type:'video/mp4'});
-      const clip={...await inspectCutClip(file,signal),sounds:anime.sounds.slice()};
+      const clip:CutClip={...await inspectCutClip(file,signal),sounds:anime.sounds.slice()};
+      if(anime.voice){
+        await decodeCutVoice(anime.voice,signal,clip.frames);
+        clip.line={role:'Nao',text:'',offset:0,file:anime.voice};
+      }
       signal.throwIfAborted();
-      change([...clips,clip],n,anime.voice?{file:anime.voice,start:clip}:voice);
+      change([...clips,clip],n,voice);
       setNotice('Anime-Szene angehängt. Die Geräusche lassen sich hier einzeln bearbeiten.');
     });
+  }
+  function appendDialogue(){
+    if(!dialogue?.length||locked)return;
+    try{
+      const next=[...clips,...dialogue.map(c=>({...c}))];
+      change(next,n,voice);
+      setNotice('Dialog angehängt. Beim Verschieben und Duplizieren bleiben Sprache, Text und Geräusche beim Bild.');
+    }catch(e){setIssue(message(e));}
+  }
+  function changeLine(line?:ClipLine){
+    const next=clips.slice();
+    next[index]={...current,line};
+    change(next,index,voice?.start===current?{...voice,start:next[index]}:voice);
+  }
+  function putVoice(file:File){
+    if(locked||!current||voice)return;
+    void run(async(signal,progress)=>{
+      const role=current.line?.role||name.trim()||'Stimme';
+      if(!readableLine(role,36)||role.includes(':'))throw Error('Gib der Stimme einen Namen ohne Doppelpunkt.');
+      const offset=current.line?.offset??0;
+      progress(15,'Länge und Ton prüfen');
+      await decodeCutVoice(file,signal,current.frames-offset);
+      signal.throwIfAborted();
+      changeLine({role,text:current.line?.text??'',offset,file});
+      setNotice('Die Aufnahme bleibt bei Einstellung '+label(index)+'.');
+    });
+  }
+  function dropVoice(){
+    if(locked||!current?.line?.file)return;
+    try{
+      const {role,text}=current.line;
+      changeLine(text?{role,text,offset:0}:undefined);
+    }catch(e){setIssue(message(e));}
+  }
+  function subtitles(){
+    try{
+      triggerBrowserDownload(new Blob([dialogueSrt(clips)],{type:'text/plain;charset=utf-8'}),'ZERO-Folge.srt');
+      setIssue('');setNotice('Untertitel aus der aktuellen Reihenfolge angefordert.');
+    }catch(e){setIssue(message(e));}
   }
   function changeSounds(cues:SoundCue[]){
     if(locked||!current)return false;
@@ -143,7 +183,7 @@ export function CelCutPanel({example,disabled,latest,anime,target,onBusy,showRes
     }catch(e){setIssue(message(e));return false;}
   }
   function record(file:File){
-    if(!current||locked)return;
+    if(!current||locked||recordings)return;
     if(file.size<44||file.size>MAX_VIDEO_EXPORT_BYTES){setIssue('Bitte eine lesbare WAV- oder M4A-Aufnahme bis '+MAX_VIDEO_EXPORT_BYTES/1048576+' MiB wählen.');return;}
     change(clips,index,{file,start:current});
   }
@@ -165,6 +205,10 @@ export function CelCutPanel({example,disabled,latest,anime,target,onBusy,showRes
         const list=cutList(clips);
         await voiceForCut(take.file,list.frames,list.starts[take.at],signal);
         signal.throwIfAborted();
+      }
+      if(recordings&&!result){
+        progress(5,'Stimmen und Einsätze prüfen');
+        await clipVoices(clips,signal,true);
       }
       progress(10,'Schnittliste sichern');
       const project=await planCutFiles(clips,take,signal);
@@ -210,6 +254,9 @@ export function CelCutPanel({example,disabled,latest,anime,target,onBusy,showRes
       <span aria-hidden="true" className="text-lg text-slate-400">⌄</span>
     </summary>
     <div className="space-y-3 border-t border-white/10 pb-4 pt-3">
+      {dialogue?.length?<button type="button" className={primary} disabled={locked||max} onClick={appendDialogue}>
+        Dialog anhängen · {dialogue.length} {dialogue.length===1?'Einstellung':'Einstellungen'}
+      </button>:null}
       {!n&&example&&<example.Card locked={locked} open={()=>restore('example')}/>}
       {!n&&hasNightCut()&&<section aria-label="Abend und Nacht" className="overflow-hidden rounded-xl border border-white/10 bg-[#211f32]">
         <video playsInline controls preload="none" poster={nightFolder+'Nacht.jpg'} src={nightFilm}
@@ -256,7 +303,7 @@ export function CelCutPanel({example,disabled,latest,anime,target,onBusy,showRes
         </div>
         <label className="block text-xs text-slate-300">Einstellung auswählen
           <select aria-label="Einstellung auswählen" className={dropdown} disabled={locked} value={index} onChange={e=>{setIndex(+e.target.value);setNotice('');setIssue('');}}>
-            {clips.map((c,i)=><option key={i} value={i}>{label(i)} · {c.file.name}</option>)}
+            {clips.map((c,i)=><option key={i} value={i}>{label(i)} · {c.line?c.line.role+' · ':''}{c.file.name}</option>)}
           </select>
         </label>
         <p className="text-xs leading-5 text-slate-300">Beginn bei {number(timing.starts[index]/fps)} s · {current.frames} Bilder · {number(current.frames/fps)} s</p>
@@ -270,9 +317,27 @@ export function CelCutPanel({example,disabled,latest,anime,target,onBusy,showRes
           <button type="button" disabled={locked||max} className={control} onClick={()=>edit('copy')}>Duplizieren</button>
           <button type="button" disabled={locked} className={control} onClick={()=>edit('remove')}>Clip entfernen</button>
         </div>
-        <div className="space-y-2 border-t border-white/10 pt-3">
-          <strong className="block text-white">Eigene Stimme hinzufügen</strong>
-          <p className="text-xs leading-5 text-slate-400">Optional kannst du eine WAV- oder M4A-Aufnahme hinzufügen. Sie beginnt mit der gewählten Einstellung. Mit Ton sind bis zu {MAX_SPOKEN_FRAME_SECONDS} Sekunden möglich.</p>
+        {current.line?.text&&<p className="rounded-lg bg-black/20 p-3 text-sm text-slate-200">
+          <strong className="text-[#ffc2a6]">{current.line.role}</strong> · {current.line.text}
+        </p>}
+        {!voice&&timing.seconds<=MAX_SPOKEN_FRAME_SECONDS&&<div className="space-y-2 border-t border-white/10 pt-3">
+          <strong className="block text-white">Stimme für Einstellung {label(index)}</strong>
+          {recordings>0&&<p className="text-xs text-[#ffc2a6]">{recordings} von {n} Einstellungen mit eigener Aufnahme</p>}
+          {current.line?.file?<div className="space-y-2">
+            <p className="text-xs">{current.line.role} · Einsatz bei {number((timing.starts[index]+current.line.offset)/fps)} s</p>
+            {!activity&&<VoicePreview file={current.line.file}/>}
+            <button type="button" className={control+' w-full'} disabled={locked} onClick={dropVoice}>Clip-Stimme entfernen</button>
+          </div>:!current.line&&<label className="block text-xs">Rollenname
+            <input className="mt-1 min-h-11 w-full rounded-lg bg-slate-800 px-3 text-base" disabled={locked} value={name}
+              placeholder="Stimme" maxLength={36} onChange={e=>setName(e.target.value)}/>
+          </label>}
+          <Pick text={current.line?.file?'Clip-Stimme wechseln':'Stimme für diesen Clip'} locked={locked} voice onFiles={files=>putVoice(files[0])}/>
+          <p className="text-xs leading-5 text-slate-400">WAV oder M4A bis {number((current.frames-(current.line?.offset??0))/fps)} s. Der Schnitt ändert nur den Ton. Für neue Mundbewegungen erst die Dialogzeile neu drehen.</p>
+        </div>}
+        {clips.some(c=>c.line?.text)&&<button type="button" className={control+' w-full'} disabled={locked} onClick={subtitles}>Untertitel der Folge · SRT</button>}
+        {!recordings&&<div className="space-y-2 border-t border-white/10 pt-3">
+          <strong className="block text-white">Durchgehende Aufnahme</strong>
+          <p className="text-xs leading-5 text-slate-400">Eine WAV- oder M4A-Datei für mehrere Einstellungen. Sie beginnt mit dem gewählten Clip. Mit Ton sind bis zu {MAX_SPOKEN_FRAME_SECONDS} Sekunden möglich.</p>
           <Pick text={voice?'Aufnahme wechseln':'Sprachaufnahme wählen'} locked={locked||timing.seconds>MAX_SPOKEN_FRAME_SECONDS} voice onFiles={files=>record(files[0])}/>
           {voice&&<>
             <p className="text-xs">{voice.file.name}</p>
@@ -285,8 +350,8 @@ export function CelCutPanel({example,disabled,latest,anime,target,onBusy,showRes
             </label>
             <button type="button" disabled={locked} className={control+' w-full'} onClick={()=>change(clips,index,undefined)}>Aufnahme entfernen</button>
           </>}
-        </div>
-        {!activity&&<button type="button" className={primary} disabled={locked||Boolean(voice&&timing.seconds>MAX_SPOKEN_FRAME_SECONDS)} onClick={finish}>{voice||timing.effects?'Folge mit Ton erstellen':'Stumme Folge erstellen'}</button>}
+        </div>}
+        {!activity&&<button type="button" className={primary} disabled={locked||Boolean(voice&&timing.seconds>MAX_SPOKEN_FRAME_SECONDS)} onClick={finish}>{voice||recordings||timing.effects?'Folge mit Ton erstellen':'Stumme Folge erstellen'}</button>}
         {voice&&timing.seconds>MAX_SPOKEN_FRAME_SECONDS&&<p role="alert">Bitte die Folge kürzen oder die Aufnahme entfernen.</p>}
       </>}
       {activity&&<div className="space-y-2">
@@ -301,7 +366,7 @@ export function CelCutPanel({example,disabled,latest,anime,target,onBusy,showRes
         {showResult(result)}
       </div>}
       {n>0&&!activity&&<div className="space-y-2 border-t border-white/10 pt-3">
-        <p className="text-xs leading-5 text-slate-300">Sichere deinen Schnitt jederzeit als .zero-Datei. Originalclips, Geräusche und Aufnahme sind enthalten. Ältere JSON-Projekte öffnest du mit allen Teilen zusammen.</p>
+        <p className="text-xs leading-5 text-slate-300">Sichere deinen Schnitt jederzeit als .zero-Datei. Originalclips, Dialoge, Geräusche und Aufnahmen sind enthalten. Ältere JSON-Projekte öffnest du mit allen Teilen zusammen.</p>
         {!backup?<button type="button" className={control+' w-full'} disabled={locked} onClick={()=>prepare()}>Schnittprojekt vorbereiten</button>:<>
           <button type="button" className={control+' w-full'} disabled={locked} onClick={()=>{
             try{

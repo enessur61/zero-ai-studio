@@ -2,7 +2,7 @@ import { isVideoByteCount } from '../../../lib/videoValidation.ts';
 import { inspectMp4Tracks } from '../../../lib/mp4Tracks.ts';
 import { assertMp4TimelineMatches, inspectMp4Timeline } from '../../../lib/mp4Timeline.ts';
 import { encodeGraphicFrames } from './dataFilmFrames.ts';
-import { checkLayers, exposurePlan, fps, openDrawing, paintLayer, type Sheet } from './celAnimation.ts';
+import { checkLayers, exposurePlan, fps, frameLimit, openDrawing, paintLayer, type Sheet } from './celAnimation.ts';
 
 const failure='Die MP4 hat die Prüfung der Einzelbilder nicht bestanden.';
 const unsupported='Diese Einstellung braucht H.264-Kodierung und Videodekodierung im Browser.';
@@ -76,6 +76,48 @@ async function checkMovie(blob:Blob,frames:readonly number[],art:readonly Uint8C
     signal.throwIfAborted();
     if(n!==frames.length)throw Error(failure);
   }finally{signal.removeEventListener('abort',stop);input.dispose();}
+}
+
+/** Draw directly into the encoder surface. Only the current stage and a
+ * small comparison image per frame survive while the shot is painted. */
+export async function makeDrawnShot(frames:number,hd:boolean,signal:AbortSignal,progress:Progress,
+  open:(canvas:HTMLCanvasElement)=>{draw:(frame:number)=>void;dispose:()=>void}){
+  signal.throwIfAborted();
+  if(!Number.isSafeInteger(frames)||frames<1||frames>frameLimit)throw Error(failure);
+  const width=hd?1920:1280,height=hd?1080:720;
+  const art:Uint8ClampedArray[]=[];
+  let page:CanvasRenderingContext2D|undefined,probe:CanvasRenderingContext2D|undefined;
+  let stage:ReturnType<typeof open>|undefined;
+  try{
+    const ctx=page=surface(width,height);
+    const thumb=probe=surface(64,36,true);
+    const current=stage=open(ctx.canvas);
+    // Some native encoders accept a complete shot through immediately
+    // resolved promises. Yield to touch, painting and cancellation as well.
+    let resumed=performance.now();
+    const movie=await encodeGraphicFrames(ctx.canvas,hd?9_000_000:5_000_000,{
+      signal,label:'Dialog',plan:[{startSec:0,durationSec:frames/fps,frameCount:frames}],
+      progress:(v,label)=>progress(Math.round(v*.75),label),
+      async prepare(_,frame){
+        if(frame===0||performance.now()-resumed>55){
+          await new Promise<void>(done=>setTimeout(done,0));
+          resumed=performance.now();
+        }
+      },
+      paint(_,frame){
+        if(frame!==art.length)throw Error(failure);
+        current.draw(frame);
+        art.push(sample(thumb,ctx.canvas));
+      },
+    });
+    if(!movie)throw Error(unsupported);
+    stage.dispose();stage=undefined;
+    clear(page);
+    if(art.length!==frames)throw Error(failure);
+    await checkMovie(movie,art.map((_,n)=>n),art,width,height,thumb,signal,progress);
+    signal.throwIfAborted();
+    return movie;
+  }finally{stage?.dispose();clear(page);clear(probe);}
 }
 
 /** Render only user-selected flat drawings in exposure-sheet order. Apart

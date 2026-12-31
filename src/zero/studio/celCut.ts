@@ -7,6 +7,7 @@ import {createVideoChunkSink} from '../../../lib/videoChunkSink.ts';
 import {createDataFilmTarget} from './dataFilmFrames.ts';
 import {fps,frameLimit} from './celAnimation.ts';
 import {bitrate,checkCutAudio,freshCutMix,voiceForCut} from './celCutAudio.ts';
+import {checkLines,clipVoices,type ClipLine} from './celLines.ts';
 import {overlaySounds,soundTimeline,type SoundCue} from './celFoley.ts';
 
 const mismatch='Die Clips brauchen dasselbe Bildformat und dieselbe H.264-Konfiguration. Am besten alle auf demselben Gerät mit gleicher Auflösung exportieren.';
@@ -14,7 +15,7 @@ const missing='Bitte eine stumme H.264-MP4 mit 24 Bildern pro Sekunde und höchs
 export const cutTooLarge='Die Folge überschreitet die Speichergrenze des Browser-Renderers von '+MAX_VIDEO_EXPORT_BYTES/1048576+' MiB. Die Originale bleiben unverändert.';
 const failed='Die Bildfolge konnte nicht vollständig und unverändert bestätigt werden.';
 type Progress=(value:number,label:string)=>void;
-export type CutClip={file:File;frames:number;width:number;height:number;setup:string;sounds?:readonly SoundCue[]};
+export type CutClip={file:File;frames:number;width:number;height:number;setup:string;sounds?:readonly SoundCue[];line?:ClipLine};
 export type CutVoice={file:File;at:number};
 
 export function cutList(clips:readonly CutClip[]){
@@ -31,6 +32,7 @@ export function cutList(clips:readonly CutClip[]){
   }
   if(frames>MAX_VIDEO_DURATION_SEC*fps)throw Error('Die Folge ist länger als 20 Minuten.');
   if(bytes>MAX_VIDEO_EXPORT_BYTES)throw Error(cutTooLarge);
+  checkLines(clips);
   const effects=soundTimeline(clips).length;
   return {starts,frames,seconds:frames/fps,bytes,width,height,effects};
 }
@@ -203,11 +205,14 @@ export async function verifyCut(movie:Blob,clips:readonly CutClip[],mix:AudioBuf
 export async function makeCelCut(clips:readonly CutClip[],voice:CutVoice|undefined,signal:AbortSignal,progress:Progress){
   signal.throwIfAborted();
   const {frames,starts,width,height,seconds,effects}=cutList(clips);
-  progress(1,voice?'Aufnahme vorbereiten':effects?'Geräusche vorbereiten':'Schnitt vorbereiten');
-  const mix=voice?await voiceForCut(voice.file,frames,starts[voice.at],signal):effects?await freshCutMix(frames,signal):undefined;
+  const lines=checkLines(clips,Boolean(voice));
+  progress(1,lines?'Dialog mischen':voice?'Aufnahme vorbereiten':effects?'Geräusche vorbereiten':'Schnitt vorbereiten');
+  const mix=voice?await voiceForCut(voice.file,frames,starts[voice.at],signal):
+    lines?await clipVoices(clips,signal):effects?await freshCutMix(frames,signal):undefined;
+  if(lines&&!mix)throw Error('Der Dialog fehlt in der Tonspur.');
   if(effects&&mix){
     progress(2,'Geräusche nach Bildnummer mischen');
-    await overlaySounds(mix,clips,Boolean(voice),signal);
+    await overlaySounds(mix,clips,Boolean(voice||lines),signal);
   }
   const movie=await mux(clips,frames,mix,signal,progress);
   progress(40,'Bildfolge prüfen');

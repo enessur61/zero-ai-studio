@@ -83,11 +83,11 @@ export async function freshCutMix(frames:number,signal:AbortSignal){
   return context.createBuffer(2,total,rate);
 }
 
-/** One continuous user recording. No time stretch, looping, microphone
- * access or silent trimming. */
-export async function voiceForCut(file:File,frames:number,start:number,signal:AbortSignal){
+/** Decode the original once at the common film clock. Bound the allocation
+ * using the selected shot before decoding a recording with a long header. */
+export async function decodeCutVoice(file:File,signal:AbortSignal,maxFrames=MAX_SPOKEN_FRAME_SECONDS*fps){
   signal.throwIfAborted();
-  trackPlacement(frames,start,1);
+  trackPlacement(maxFrames,0,1);
   if(file.size<44||file.size>MAX_VIDEO_EXPORT_BYTES)throw Error(unsupported);
   const {Input,BlobSource,MP4,WAVE}=await import('mediabunny');
   const input=new Input({source:new BlobSource(file),formats:[MP4,WAVE]});
@@ -103,23 +103,35 @@ export async function voiceForCut(file:File,frames:number,start:number,signal:Ab
     if(!codec||!['pcm-s16','pcm-s24','pcm-s32','pcm-f32','aac'].includes(codec)||
       ![1,2].includes(channels)||!Number.isInteger(sampleRate)||sampleRate<8000||sampleRate>48000||
       !Number.isFinite(seconds)||seconds<=0||seconds>MAX_SPOKEN_FRAME_SECONDS+.05)throw Error(unsupported);
+    if(seconds>maxFrames/fps+.05)throw Error('Aufnahme zu lang');
     signal.throwIfAborted();
     if(typeof OfflineAudioContext==='undefined'||!await audio.canDecode())throw Error(unsupported);
     pcm=await decodeTake(audio,channels,sampleRate,seconds,signal);
-  }catch{signal.throwIfAborted();throw Error(unsupported);}
-  finally{signal.removeEventListener('abort',stop);input.dispose();}
+  }catch(error){
+    signal.throwIfAborted();
+    if(error instanceof Error&&error.message==='Aufnahme zu lang')throw Error('Die Aufnahme ist länger als der verfügbare Abschnitt. Bitte einen längeren Abschnitt oder eine kürzere Aufnahme wählen.');
+    throw Error(unsupported);
+  }finally{signal.removeEventListener('abort',stop);input.dispose();}
   signal.throwIfAborted();
   if(![1,2].includes(pcm.numberOfChannels)||pcm.sampleRate!==rate)throw Error(unsupported);
-  const {offset}=trackPlacement(frames,start,pcm.length);
-  const mix=await freshCutMix(frames,signal);
+  trackPlacement(maxFrames,0,pcm.length);
   let peak=0;
   for(let i=0;i<pcm.numberOfChannels;i++){
     const source=pcm.getChannelData(i);
     for(let n=0;n<source.length;n++)peak=Math.max(peak,Math.abs(source[n]));
-    mix.getChannelData(i).set(source,offset);
   }
   if(!Number.isFinite(peak)||peak<.0005)throw Error('Die gewählte Aufnahme ist stumm oder nicht lesbar.');
-  if(pcm.numberOfChannels===1)mix.getChannelData(1).set(pcm.getChannelData(0),offset);
+  return pcm;
+}
+
+/** Preserve the original continuous recording and its exact start. */
+export async function voiceForCut(file:File,frames:number,start:number,signal:AbortSignal){
+  signal.throwIfAborted();
+  trackPlacement(frames,start,1);
+  const pcm=await decodeCutVoice(file,signal);
+  const {offset}=trackPlacement(frames,start,pcm.length);
+  const mix=await freshCutMix(frames,signal);
+  for(let i=0;i<2;i++)mix.getChannelData(i).set(pcm.getChannelData(i%pcm.numberOfChannels),offset);
   return mix;
 }
 

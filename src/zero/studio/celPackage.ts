@@ -9,7 +9,7 @@ const prefixSize=magic.length+64+4;
 const invalid='Die ZERO-Projektdatei ist unvollständig oder beschädigt.';
 export type CelPackage={id:string;name:string;blob:Blob};
 
-export async function makePackage(label:'Schnitt'|'Zeichnungen',manifest:object,media:readonly Blob[],
+export async function makePackage(label:'Schnitt'|'Zeichnungen'|'Dialog',manifest:object,media:readonly Blob[],
   maxHeader:number,signal:AbortSignal):Promise<CelPackage>{
   signal.throwIfAborted();
   const header=new Blob([JSON.stringify(manifest)]);
@@ -23,7 +23,7 @@ export async function makePackage(label:'Schnitt'|'Zeichnungen',manifest:object,
 
 // Missing magic is an older JSON project. A damaged native package must
 // never fall through to a full-file JSON read or an unverified download.
-export async function openPackage(files:readonly File[],maxHeader:number,maxMedia:number,signal:AbortSignal){
+export async function openPackage(files:readonly File[],maxHeader:number,maxMedia:number,signal:AbortSignal,allowEmptyMedia=false){
   signal.throwIfAborted();
   if(files.length!==1)return;
   const file=files[0];
@@ -34,7 +34,7 @@ export async function openPackage(files:readonly File[],maxHeader:number,maxMedi
   if(prefix.byteLength!==prefixSize||!/^[a-f0-9]{64}$/.test(id))throw Error(invalid);
   const size=new DataView(prefix).getUint32(prefixSize-4);
   const end=prefixSize+size;
-  if(!size||size>maxHeader||end>=file.size||file.size-end>maxMedia)throw Error(invalid);
+  if(!size||size>maxHeader||end>file.size||(!allowEmptyMedia&&end===file.size)||file.size-end>maxMedia)throw Error(invalid);
   const header=file.slice(prefixSize,end);
   if(await awaitVideoRead(()=>sha256Blob(header),signal)!==id)throw Error(invalid);
   const raw=await awaitVideoRead(()=>header.text(),signal);

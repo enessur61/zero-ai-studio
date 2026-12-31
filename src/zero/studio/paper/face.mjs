@@ -1,5 +1,6 @@
 // Nao's acting layer. The iris, eyelids, waterline, brow and lip contours are independent.
 import {pi,sin,cos,seeds,cl,sm,brush} from './ink.mjs';
+import {harbourLight,waterline} from './waterline.mjs';
 const ink='#4a263a',warm='#914752',light='#fff9ce';
 function eyes(p,a){
  const {g,box,shape,poly,line,oval,lin,rad,glow,clip,local}=p;
@@ -63,7 +64,8 @@ function eyes(p,a){
     oval(u+18,z+16,1.7,1.7,'#fff3de');
     line('M'+(u-21)+' '+(z+6)+'q-5 -14 7 -27','#fff5e3a9',1.6);
     glow(u-11,z-14,24,'#feab837e');
-    glow(u+3,z+31,17,'#7ac3bd75')
+    glow(u+3,z+31,17,'#7ac3bd75');
+    harbourLight(p,a,u,z);
   });
  }
  // Solid tapered brush at the root of the upper lashes.
@@ -83,9 +85,15 @@ function eyes(p,a){
   line('M949 '+(ol+28)+'l4 4.5','#602c40',1.38)
  }
  let bot=425-9*focus*blink+v*1.6-6*(1-v)+15*lid;
- shape('M870 '+bot+' q24 13 54 -4 q-26 20 -54 4','#fff4ccbe');
- line('M876 '+(bot+5)+' q14 5 31 0','#cc7c75',1.15);
- oval(889,bot+3,6.1,1.5,'#fffbe6',.018);
+ if(a.detail){
+   // The tear starts on the actual cubic lash line at x = 896.
+   const y=.34**3*ol+3*.34**2*.66*(419-17*v-5*focus)+3*.34*.66**2*(439+7*v-15*focus*blink)+.66**3*(il+19);
+   waterline(p,a,421+(y-421)*sm(.07,.82,blink),.19*blink-.08*(1-blink));
+ }else{
+   shape('M870 '+bot+' q24 13 54 -4 q-26 20 -54 4','#fff4ccbe');
+   line('M876 '+(bot+5)+' q14 5 31 0','#cc7c75',1.15);
+   oval(889,bot+3,6.1,1.5,'#fffbe6',.018);
+ }
  if(blink<.32){
    shape('M840 420Q885 439 970 388Q886 444 843 427Z','#2f2031');
    line('M846 424q-6 2-9 5','#28192a',2.4);

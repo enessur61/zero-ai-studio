@@ -33,7 +33,7 @@ export function readSounds(value:unknown,frames:number){
     return {kind,frame,level,pan};
   });
 }
-type Shot={frames:number;sounds?:readonly SoundCue[]};
+type Shot={frames:number;sounds?:readonly SoundCue[];line?:{file?:File}};
 function length(c:SoundCue,frames:number){
   return Math.min((frames-c.frame)*stride,Math.round(lens[c.kind]*rate));
 }
@@ -173,8 +173,11 @@ export function renderSound(input:SoundCue,frames:number){
 }
 
 // Film-wide 10 ms control envelope. Compute it from the original voice
-// once, before summing effects. Look ahead 30 ms and release gently.
-export function voicePriority(left:Float32Array,right:Float32Array){
+// once, before summing effects. A short dialogue line needs an earlier
+// attack and a longer release through consonants and brief breaths. Keep
+// the original continuous-narration curve on older cuts.
+export function voicePriority(left:Float32Array,right:Float32Array,dialogue=false){
+  const attack=dialogue?.125:.25,release=dialogue?.023:.045;
   const step=rate/100;
   const bins=new Float32Array(Math.ceil(left.length/step)+1);
   for(let i=0;i<left.length;i++){
@@ -183,10 +186,10 @@ export function voicePriority(left:Float32Array,right:Float32Array){
   }
   for(let i=0;i<bins.length-1;i++){
     const length=Math.min(step,left.length-i*step);
-    bins[i]=Math.min(1,Math.sqrt(bins[i]/(2*length))*24);
+    bins[i]=Math.min(1,Math.sqrt(bins[i]/(2*length))*(dialogue?36:24));
   }
-  for(let i=bins.length-2;i>=0;i--)bins[i]=Math.max(bins[i],bins[i+1]-.25);
-  for(let i=1;i<bins.length;i++)bins[i]=Math.max(bins[i],bins[i-1]-.045);
+  for(let i=bins.length-2;i>=0;i--)bins[i]=Math.max(bins[i],bins[i+1]-attack);
+  for(let i=1;i<bins.length;i++)bins[i]=Math.max(bins[i],bins[i-1]-release);
   // The interpolation guard is not a silent frame after the last sample.
   bins[bins.length-1]=bins[bins.length-2];
   return bins;
@@ -199,7 +202,9 @@ export async function overlaySounds(mix:Stereo,shots:readonly Shot[],voice:boole
   if(!events.length)return;
   if(mix.numberOfChannels!==2||mix.sampleRate!==rate||mix.length!==shots.reduce((n,s)=>n+s.frames*stride,0))throw Error(invalid);
   const a=mix.getChannelData(0),b=mix.getChannelData(1);
-  const curve=voice?voicePriority(a,b):undefined;
+  const dialogue=voice&&shots.some(shot=>shot.line?.file);
+  const reduction=dialogue?.84:.68;
+  const curve=voice?voicePriority(a,b,dialogue):undefined;
   const step=rate/100;
   let work=0;
   for(const {cue,frames,offset} of events){
@@ -210,7 +215,7 @@ export async function overlaySounds(mix:Stereo,shots:readonly Shot[],voice:boole
       let v=samples[i];
       if(curve){
         const index=Math.floor(n/step),f=n%step/step;
-        v*=1-.68*((1-f)*curve[index]+f*curve[index+1]);
+        v*=1-reduction*((1-f)*curve[index]+f*curve[index+1]);
       }
       a[n]+=v*left;b[n]+=v*right;
     }

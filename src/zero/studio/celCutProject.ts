@@ -3,16 +3,17 @@ import {awaitVideoRead,MAX_VIDEO_EXPORT_BYTES,isVideoByteCount} from '../../../l
 import {sha256Blob} from './localArtifactShelf.ts';
 import {makePackage,openPackage} from './celPackage.ts';
 import {cutList,inspectCutClip,type CutClip,type CutVoice} from './celCut.ts';
+import {checkLines,clipVoices,lineFields,type ClipLine} from './celLines.ts';
 import {voiceForCut} from './celCutAudio.ts';
 import {readSounds,type SoundCue} from './celFoley.ts';
 import {frameLimit} from './celAnimation.ts';
 
-const original='ZERO-Cut-1',withEffects='ZERO-Cut-2';
+const original='ZERO-Cut-1',withEffects='ZERO-Cut-2',withLines='ZERO-Cut-3';
 // Only legacy JSON parts use fixed 12 MB binary blocks.
 const partSize=12_000_000,headerLimit=512_000;
 const invalid='Das Schnittprojekt ist unvollständig, beschädigt oder gehört zu einer anderen Fassung.';
 type SavedFile={name:string;size:number;digest:string};
-type SavedClip=SavedFile&{sounds?:SoundCue[]};
+type SavedClip=SavedFile&{sounds?:SoundCue[];line?:Omit<ClipLine,'file'>&{voice:SavedFile|null}};
 type Manifest={version:string;clips:SavedClip[];take:SavedFile&{at:number}|null};
 
 function validName(name:string){
@@ -28,7 +29,9 @@ function row(entry:SavedFile){
  * Unchanged legacy projects keep their exact ZERO-Cut-1 bytes and IDs.
  * Repeated clips share one stored source, but remain distinct edits. */
 export async function planCutFiles(clips:readonly CutClip[],voice:CutVoice|undefined,signal:AbortSignal){
-  const version=cutList(clips).effects?withEffects:original;
+  const list=cutList(clips);
+  const version=clips.some(c=>c.line)?withLines:list.effects?withEffects:original;
+  checkLines(clips,Boolean(voice));
   const known=new Map<File,SavedFile>();
   const entries=new Map<string,File>();
   async function save(file:File){
@@ -42,8 +45,12 @@ export async function planCutFiles(clips:readonly CutClip[],voice:CutVoice|undef
   }
   const manifest:Manifest={version,clips:[],take:null};
   for(const clip of clips){
-    const saved=await save(clip.file);
-    manifest.clips.push(clip.sounds?.length?{...saved,sounds:readSounds(clip.sounds,clip.frames)}:saved);
+    const saved:SavedClip={...await save(clip.file)};
+    if(clip.sounds?.length)saved.sounds=readSounds(clip.sounds,clip.frames);
+    if(clip.line){
+      saved.line={...lineFields(clip.line,clip.frames),voice:clip.line.file?await save(clip.line.file):null};
+    }
+    manifest.clips.push(saved);
   }
   if(voice){
     if(!Number.isInteger(voice.at)||!clips[voice.at])throw Error(invalid);
@@ -91,15 +98,23 @@ async function unpack(files:readonly File[],signal:AbortSignal){
   const {raw,manifest:parsed,media}=await openPackage(files,headerLimit,2*MAX_VIDEO_EXPORT_BYTES,signal)
     ??await unpackLegacy(files,signal);
   const version=parsed?.version;
-  if((version!==original&&version!==withEffects)||!Array.isArray(parsed.clips)||!parsed.clips.length||parsed.clips.length>MAX_VIDEO_SCENES)throw Error(invalid);
+  if((version!==original&&version!==withEffects&&version!==withLines)||!Array.isArray(parsed.clips)||!parsed.clips.length||parsed.clips.length>MAX_VIDEO_SCENES)throw Error(invalid);
   const clips:SavedClip[]=parsed.clips.map((clip:SavedClip)=>{
-    const saved=row(clip);
-    if(clip.sounds===undefined)return saved;
-    const sounds=readSounds(clip.sounds,frameLimit);
-    if(!sounds.length||version!==withEffects)throw Error(invalid);
-    return {...saved,sounds};
+    const saved:SavedClip=row(clip);
+    if(clip.sounds!==undefined){
+      const sounds=readSounds(clip.sounds,frameLimit);
+      if(!sounds.length||version===original)throw Error(invalid);
+      saved.sounds=sounds;
+    }
+    if(clip.line!==undefined){
+      if(version!==withLines||!clip.line)throw Error(invalid);
+      saved.line={...lineFields(clip.line,frameLimit),voice:clip.line.voice?row(clip.line.voice):null};
+    }
+    return saved;
   });
   if(version===withEffects&&!clips.some(clip=>clip.sounds))throw Error(invalid);
+  if(version===withLines&&(!clips.some(c=>c.line)||clips.reduce((n,c)=>n+(c.line?.voice?.size??0),0)>MAX_VIDEO_EXPORT_BYTES||
+    parsed.take&&clips.some(c=>c.line?.voice)))throw Error(invalid);
   const manifest:Manifest={version,clips,take:parsed.take?{...row(parsed.take),at:parsed.take.at}:null};
   if(JSON.stringify(manifest)!==raw||manifest.clips.reduce((n,c)=>n+c.size,0)>MAX_VIDEO_EXPORT_BYTES||
     (manifest.take&&(!Number.isInteger(manifest.take.at)||!manifest.clips[manifest.take.at])))throw Error(invalid);
@@ -129,7 +144,18 @@ export async function readCutFiles(files:readonly File[],signal:AbortSignal){
     const found=verified.get(saved.digest);
     const clip=found?{...found,file}:await inspectCutClip(file,signal);
     verified.set(saved.digest,clip);
-    clips.push(saved.sounds?{...clip,sounds:readSounds(saved.sounds,clip.frames)}:clip);
+    const item:CutClip={...clip};
+    if(saved.sounds)item.sounds=readSounds(saved.sounds,clip.frames);
+    if(saved.line){
+      item.line=lineFields(saved.line,clip.frames);
+      const entry=saved.line.voice;
+      if(entry){
+        const blob=await obtain(entry);
+        const wav=await blob.slice(0,4).text()==='RIFF';
+        item.line.file=new File([blob],entry.name,{type:wav?'audio/wav':'audio/mp4'});
+      }
+    }
+    clips.push(item);
   }
   const list=cutList(clips);
   const take=manifest.take;
@@ -142,6 +168,7 @@ export async function readCutFiles(files:readonly File[],signal:AbortSignal){
     voice={file,at:take.at};
   }
   if(pos!==payload.size)throw Error(invalid);
+  if(checkLines(clips,Boolean(voice)))await clipVoices(clips,signal,true);
   signal.throwIfAborted();
   return {clips,voice};
 }

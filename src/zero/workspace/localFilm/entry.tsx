@@ -3,7 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {Check,CloudOff,Download} from 'lucide-react';
 import {CelAnimationPanel} from '../CelAnimationPanel.tsx';
 import {example} from './example.tsx';
-import {setup,issues,issueOf,type Mode,type Saved} from './setup.ts';
+import {prepareSpeech,setup,issues,issueOf,type Mode,type Saved} from './setup.ts';
 import './film.css';
 
 function Offline(){
@@ -95,7 +95,7 @@ function Studio(){
     </header>
     <Offline/>
     <div className="space-y-3">
-      <CelAnimationPanel disabled={false} example={example}/>
+      <CelAnimationPanel deviceResume disabled={false} example={example} prepareSpeech={prepareSpeech}/>
     </div>
     <footer className="mt-4 text-xs text-slate-400">
       <a className="inline-flex min-h-11 items-center underline underline-offset-4" href="./licenses.txt" target="_blank" rel="noopener noreferrer">Lizenzen</a>

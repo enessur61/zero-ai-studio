@@ -1,6 +1,8 @@
 @import "../../../../index.css";
 @source "../Cel*.tsx";
 @source "../AnimeScenePanel.tsx";
+@source "../AnimeDialoguePanel.tsx";
+@source "../DialogueMonitor.tsx";
 @source "../PencilTest.tsx";
 
 /* Keep option labels legible on WebKit's native light picker. */

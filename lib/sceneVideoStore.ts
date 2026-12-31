@@ -2,7 +2,7 @@ const DB_NAME = 'zero-ai-studio-media';
 const STORE_NAME = 'scene-videos';
 const DB_VERSION = 1;
 
-function openMediaDb(): Promise<IDBDatabase> {
+export function openMediaDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('Lokaler Videospeicher ist in diesem Browser nicht verfügbar.'));

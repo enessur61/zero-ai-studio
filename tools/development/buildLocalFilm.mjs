@@ -44,6 +44,69 @@ async function addExample(out,folder){
   return manifest;
 }
 
+// Optional original German takes from the owner's approved local film.
+// No project path is crawled. Bind roles and words to those exact files.
+async function dialogueTakes(folder){
+  const expected=[
+    ['06-Jaro.wav',85636,'00c4074ec4012837b4717f861334d018f4e5e9ba6931026a8ee8f20309f3f548'],
+    ['07-Ida.wav',56192,'ada701353f309b1a49e19a743ba87d56d5599817003e3048a6fae99ef67bc4f9'],
+    ['08-Jaro.wav',69260,'20fc8570cc79b0d962ed0a94695b330c8c582f57cd5238bd3f24dd0e0e2f933d'],
+  ];
+  return Promise.all(expected.map(async([name,size,digest])=>{
+    const f=join(folder,name),stat=await lstat(f);
+    if(!stat.isFile()||stat.size!==size)throw Error('Missing dialogue recording '+name);
+    const bytes=await readFile(f);
+    if(sha(bytes)!==digest)throw Error('Wrong dialogue recording '+name);
+    return bytes.toString('base64');
+  }));
+}
+
+// One original editable 80-second episode. Never include a user's project
+// just because it happened to be next to one of the source recordings.
+async function episode(out,path){
+  const digest='032c65a3b2d4cd80edd60d695068a2dcb772314183c0a4f27e727baff8df3b93';
+  const file='sample/episode-0.bin',bytes=2328971;
+  const stat=await lstat(path);
+  if(!stat.isFile()||stat.size!==bytes)throw Error('Missing episode');
+  const data=await readFile(path);
+  if(sha(data)!==digest)throw Error('Wrong episode');
+  await mkdir(join(out,'sample'),{recursive:true});
+  await writeFile(join(out,file),data);
+  return {name:'Nachtpost-01.zero',type:'application/octet-stream',bytes,sha:digest,parts:[{file,bytes,sha:digest}]};
+}
+
+// Optional, explicitly requested eSpeak NG runtime for the owner's private
+// build. The separate device worker and its two installed files never
+// enter the small start kit. The portable default omits the package.
+async function rehearsalVoice(out){
+  const dir=join(root,'node_modules/espeak-ng');
+  const pkg=JSON.parse(await readFile(join(dir,'package.json'),'utf8'));
+  if(pkg.version!=='1.0.2'||pkg.license!=='GPL-3.0-or-later')throw Error('Unexpected rehearsal runtime');
+  const pins=new Set([
+    '406c6655a6cacf34d84fc69dc4478c81b71518809080ce2d05df1b706d76429d',
+    '10d24bb7e4124e983aa9cd8cd96c52c8ea4b607d81956ec70846684e2827d532',
+  ]);
+  await build({
+    root,base:'./',publicDir:false,configFile:false,envDir:false,mode:'local-film',logLevel:'error',
+    build:{outDir:out,emptyOutDir:false,sourcemap:false,target:['safari17','chrome112'],assetsInlineLimit:0,
+      rolldownOptions:{input:join(root,'lib/localNarration.worker.ts'),output:{
+        codeSplitting:false,entryFileNames:'speech/voice-[hash].js',assetFileNames:'speech/[name]-[hash][extname]',
+      }},reportCompressedSize:false},
+  });
+  const emitted=await readdir(join(out,'speech'));
+  const entry=emitted.find(p=>/^voice-[\w-]+\.js$/.test(p));
+  if(!entry||emitted.length!==3)throw Error('Unexpected voice files');
+  for(const file of emitted)if(file!==entry&&!pins.delete(sha(await readFile(join(out,'speech',file))))){
+    throw Error('Wrong rehearsal runtime');
+  }
+  if(pins.size)throw Error('Missing rehearsal runtime');
+  const credit=['eSpeak NG 1.0.2 · GPL-3.0-or-later · Ian Armour',
+    'https://github.com/ianmarmour/espeak-ng.js','https://github.com/espeak-ng/espeak-ng',
+    await readFile(join(dir,'LICENSE'),'utf8')].join('\n');
+  await writeFile(join(out,'speech','LICENSE.txt'),credit);
+  return 'speech/'+entry;
+}
+
 const policy=[
   "default-src 'none'", "script-src 'self' 'wasm-unsafe-eval'", "worker-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'", "connect-src 'self' blob:", "img-src 'self' blob: data:",
@@ -66,10 +129,12 @@ async function release(out){
     }
     const data=await readFile(item);
     const media=/^sample\/(film|project)-[0-9]+\.bin$/.test(path);
-    files.push({path,bytes:stat.size,type,sha:sha(data),media});
+    const story=path==='sample/episode-0.bin';
+    const speech=path.startsWith('speech/')&&path!=='speech/LICENSE.txt';
+    files.push({path,bytes:stat.size,type,sha:sha(data),media,...(speech?{speech:true}:{}),...(story?{story:true}:{})});
     // Install from the build, never cache the authenticated gateway's HTML.
     // Include the complete small editor and cover, no movie/project bytes.
-    if(!media)kit[path]=gzipSync(data,{level:9}).toString('base64');
+    if(!media&&!speech&&!story)kit[path]=gzipSync(data,{level:9}).toString('base64');
   }
   const worker=await readFile(join(source,'offline.js'),'utf8');
   const id=sha(JSON.stringify({files,worker,policy,kit}));
@@ -81,7 +146,8 @@ async function release(out){
     '  X-Content-Type-Options: nosniff','  X-Frame-Options: DENY','  Cache-Control: private, no-store',
     '  X-Robots-Tag: noindex, nofollow','  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()','',
   ].join('\n'));
-  return {id,entries:files.length,offlineBytes:files.filter(file=>!file.media).reduce((total,row)=>total+row.bytes,0),
+  return {id,entries:files.length,storyBytes:files.filter(file=>file.story).reduce((total,row)=>total+row.bytes,0),
+    voiceBytes:files.filter(file=>file.speech).reduce((total,row)=>total+row.bytes,0),offlineBytes:files.filter(file=>!file.media&&!file.speech&&!file.story).reduce((total,row)=>total+row.bytes,0),
     optionalBytes:files.filter(file=>file.media).reduce((total,row)=>total+row.bytes,0),
     largest:Math.max(Buffer.byteLength(program),...files.map(row=>row.bytes))};
 }
@@ -115,16 +181,21 @@ async function metadata(out,appleOnly){
   await writeFile(join(out,'licenses.txt'),notices.join('\n\n'));
 }
 
-export async function buildLocalFilm(destination,sampleDir,appleOnly=false){
+export async function buildLocalFilm(destination,sampleDir,appleOnly=false,dialogueDir,withSpeech=false,storyPath){
+  if(withSpeech&&!appleOnly)throw Error('Use the private Apple build for the rehearsal voice');
   const dest=resolve(destination);
   if(await lstat(dest).catch(error=>{if(error.code!=='ENOENT')throw error;}))throw Error('Choose a new output directory');
   const out=await mkdtemp(join(dirname(dest),'.'+basename(dest)+'-'));
   try{
     const example=sampleDir?await addExample(out,resolve(sampleDir)):null;
+    const voices=dialogueDir?await dialogueTakes(resolve(dialogueDir)):null;
+    const episodeFile=storyPath?await episode(out,resolve(storyPath)):null;
+    const voicePath=withSpeech?await rehearsalVoice(out):null;
     await build({
       root:source,base:'./',publicDir:false,configFile:false,envDir:false,mode:'local-film',
       plugins:[react(),tailwind()],logLevel:'error',
-      define:{__ZERO_FILM_EXAMPLE__:JSON.stringify(example)},
+      define:{__ZERO_FILM_EXAMPLE__:JSON.stringify(example),__ZERO_DIALOGUE_TAKES__:JSON.stringify(voices),__ZERO_REHEARSAL_VOICE__:JSON.stringify(voicePath),
+        __ZERO_DIALOGUE_EPISODE__:JSON.stringify(episodeFile)},
       build:{outDir:out,emptyOutDir:false,sourcemap:false,rolldownOptions:{output:{codeSplitting:false}},target:['safari17','chrome112'],reportCompressedSize:false},
     });
     await metadata(out,appleOnly);
@@ -137,7 +208,10 @@ export async function buildLocalFilm(destination,sampleDir,appleOnly=false){
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
   const args=process.argv.slice(2);
   const appleOnly=args[0]==='--apple-preview';
-  const [out,sample,...extra]=appleOnly?args.slice(1):args;
-  if(!out||extra.length)throw Error('Use buildLocalFilm.mjs [--apple-preview] <new-output> [verified-Nao-folder]');
-  console.log(JSON.stringify(await buildLocalFilm(out,sample,appleOnly)));
+  if(appleOnly)args.shift();
+  const speech=args[0]==='--sprechprobe';
+  if(speech)args.shift();
+  const [out,sample,voices,story,...extra]=args;
+  if(!out||extra.length)throw Error('Use buildLocalFilm.mjs [--apple-preview [--sprechprobe]] <new-output> [verified-Nao-folder] [verified-dialogue-folder] [verified-Nachtpost-file]');
+  console.log(JSON.stringify(await buildLocalFilm(out,sample,appleOnly,voices,speech,story)));
 }

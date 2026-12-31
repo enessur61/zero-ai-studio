@@ -4,6 +4,8 @@ import { shareOrDownloadVideo, triggerBrowserDownload } from '../../../lib/video
 import { checkLayers, distributeExposures, exposurePlan, fps, frameLimit, openDrawing, paintLayer, type Sheet } from '../studio/celAnimation.ts';
 import { makeCelMovie } from '../studio/celMovie.ts';
 import { planCelArchive,readCelArchive } from '../studio/celProject.ts';
+import { AnimeDialoguePanel } from './AnimeDialoguePanel.tsx';
+import type { CutClip } from '../studio/celCut.ts';
 import { AnimeScenePanel } from './AnimeScenePanel.tsx';
 import { CelCutPanel, type AnimeClip, type CutExample } from './CelCutPanel.tsx';
 import { CelVideoPlayer } from './CelVideoPlayer.tsx';
@@ -84,13 +86,15 @@ function DrawingView({sheet,index,onion}:{sheet:Sheet;index:number;onion:boolean
 }
 
 const initial:Sheet={drawings:[],wide:true,hd:false,repetitions:1};
-export function CelAnimationPanel({disabled,example}:{disabled:boolean;example?:CutExample}){
+export function CelAnimationPanel({disabled,example,prepareSpeech,deviceResume}:{disabled:boolean;deviceResume?:boolean;example?:CutExample;prepareSpeech?:(progress:(label:string)=>void)=>Promise<void>}){
   const [sheet,setSheet]=useState<Sheet>(initial);
   const [index,setIndex]=useState(0);
   const [onion,setOnion]=useState(false);
   const [issue,setIssue]=useState('');
   const [activity,setActivity]=useState<{value:number;label:string}>();
   const [movie,setMovie]=useState<Movie>();
+  const [talkBusy,setTalkBusy]=useState(false);
+  const [dialogue,setDialogue]=useState<CutClip[]>();
   const [cutBusy,setCutBusy]=useState(false);
   const [animeBusy,setAnimeBusy]=useState(false);
   const [anime,setAnime]=useState<AnimeClip>();
@@ -102,7 +106,7 @@ export function CelAnimationPanel({disabled,example}:{disabled:boolean;example?:
     target.scrollIntoView({block:'start'});
   }
   useEffect(()=>{
-    if(example&&cutTarget.current&&!window.location.hash)cutTarget.current.open=true;
+    if(example&&cutTarget.current&&!window.location.hash&&window.location.search!=='?dialog=40')cutTarget.current.open=true;
     const open=()=>{if(window.location.hash==='#abend-und-nacht')reveal(cutTarget.current);};
     open();
     window.addEventListener('hashchange',open);
@@ -116,7 +120,7 @@ export function CelAnimationPanel({disabled,example}:{disabled:boolean;example?:
   const n=drawings.length,current=drawings[index];
   const frames=drawings.reduce((total,d)=>total+d.frames,0);
   const span=frames*repetitions;
-  const locked=Boolean(activity)||disabled||cutBusy||animeBusy;
+  const locked=Boolean(activity)||disabled||cutBusy||animeBusy||talkBusy;
   const lo=drawings.slice(0,index).reduce((total,d)=>total+d.frames,0);
   const maxLoops=frames?Math.floor(frameLimit/frames):1;
   useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
@@ -207,7 +211,12 @@ export function CelAnimationPanel({disabled,example}:{disabled:boolean;example?:
     finally{if(active.current===token){active.current=null;setActivity(undefined);}}
   }
   return <>
-  <AnimeScenePanel disabled={disabled||Boolean(activity)||cutBusy} onBusy={setAnimeBusy}
+  <AnimeDialoguePanel deviceResume={deviceResume} prepareSpeech={prepareSpeech} disabled={disabled||Boolean(activity)||cutBusy||animeBusy} onBusy={setTalkBusy}
+    onCut={clips=>{
+      setDialogue(clips);
+      if(clips)reveal(cutTarget.current);
+    }} showResult={result=><Result result={result} cut/>}/>
+  <AnimeScenePanel disabled={disabled||Boolean(activity)||cutBusy||talkBusy} onBusy={setAnimeBusy}
     canTransfer={!n&&!background} onTransfer={({sheet:drawn,silent})=>{
       if(locked||n||background)return;
       setSheet(drawn);setMovie(silent);setIndex(0);setOnion(false);setClear(false);
@@ -329,7 +338,7 @@ export function CelAnimationPanel({disabled,example}:{disabled:boolean;example?:
       {clear&&<button type="button" className={control+' ml-2'} disabled={locked} onClick={()=>setClear(false)}>Behalten</button>}
     </div>
   </details>
-  <CelCutPanel example={example} anime={anime} target={cutTarget} disabled={disabled||Boolean(activity)||animeBusy} onBusy={setCutBusy} latest={movie?.movie}
+  <CelCutPanel example={example} anime={anime} dialogue={dialogue} target={cutTarget} disabled={disabled||Boolean(activity)||animeBusy||talkBusy} onBusy={setCutBusy} latest={movie?.movie}
     showResult={result=><Result result={result} cut/>}/>
   </>;
 }

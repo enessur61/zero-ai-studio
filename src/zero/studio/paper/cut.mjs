@@ -109,4 +109,4 @@ function render(p,a,{backdrop:bg,plate:plates,mid:temp,night}){
  box(0,0,W,H,lin(0,0,0,H,'#27172e26',[.23,'#41283a00'],[.7,'#15183400'],'#15123559'));
  box(0,0,W,H,rad(828,389,950,'#20072800',[.66,'#150c2c00'],'#0b092a41'));
 }
-export {render};
+export {render,drawLayers,ground};

@@ -1,0 +1,404 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {directScript,dialoguePictureKey,exampleText,lead,lineFrames,lineText,scriptFromText,voiceMouth,
+  type Script,type Track} from '../src/zero/studio/paperDialogue.ts';
+import {loadDialogue,saveDialogue} from '../src/zero/studio/paperDialogueProject.ts';
+import {renderDialogue,trimDialogueCache,type DialogueCache} from '../src/zero/studio/paperDialogueMovie.ts';
+import {framing,performance as pose,speakingMouth} from '../src/zero/studio/paper/conversation.mjs';
+import {makePackage} from '../src/zero/studio/celPackage.ts';
+import {makeDrawnShot} from '../src/zero/studio/celMovie.ts';
+import {checkLines,clipVoices,dialogueSrt,placeLine} from '../src/zero/studio/celLines.ts';
+import {voiceLines,turnPlan} from '../src/zero/studio/paperDialogueVoice.ts';
+import {lightPulse} from '../src/zero/studio/paper/harbour.mjs';
+import {tearMotion} from '../src/zero/studio/paper/waterline.mjs';
+import {fps,frameLimit} from '../src/zero/studio/celAnimation.ts';
+import {rate} from '../src/zero/studio/celCutAudio.ts';
+import {changeSlot,snapshot,type DialogueSlot,type Snapshot} from '../src/zero/memory/dialogueSlot.ts';
+import {beginShoot,keepPicture,recoverShoot} from '../src/zero/studio/paperDialogueResume.ts';
+import {memoLines,splitMemo,planMemo} from '../src/zero/studio/paperDialogueMemo.ts';
+
+const signal=new AbortController().signal;
+const stride=rate/fps;
+const sample=(n:number,stereo=true)=>{
+  const channels=[new Float32Array(n),new Float32Array(n)];
+  return {length:n,numberOfChannels:stereo?2:1,channels,sampleRate:rate,getChannelData:(i:number)=>channels[i]};
+};
+const track=(samples:number):Track=>{
+  const pcm=sample(samples);
+  for(let i=0;i<samples;i++)pcm.channels[0][i]=.15*Math.sin(i/15);
+  return {file:new File([new Uint8Array(64)],'a.wav'),digest:'a'.repeat(64),samples,mouth:voiceMouth(pcm)};
+};
+const voiced=()=>{
+  const book=scriptFromText(exampleText);
+  for(const [i,n] of [93066,61113,75233].entries())book.lines[i].track=track(n);
+  return book;
+};
+
+test('names, visual assignments, camera edits and takes follow exact occurrences across rewrites',()=>{
+  const book=voiced();
+  book.lines[1].camera='close';
+  const [a,b,c]=exampleText.split('\n');
+  const reordered=scriptFromText([b,c,b,a].join('\r\n'),book);
+  assert.deepEqual(reordered.lines.map(l=>l.actor),[1,0,1,0]);
+  assert.deepEqual(reordered.cast,book.cast);
+  assert.equal(reordered.lines[0].track,book.lines[1].track);
+  assert.equal(reordered.lines[0].camera,'close');
+  assert.equal(reordered.lines[2].track,undefined);
+  assert.equal(reordered.lines[3].track,book.lines[0].track);
+  assert.equal(lineText(reordered),[b,c,b,a].join('\n'));
+  assert.equal(scriptFromText('Ida: Bitte, lass das Licht noch an.',book).lines[0].track,undefined);
+  assert.equal(scriptFromText('Jaro: Bitte, lass das Licht aus.',book).lines[0].track,undefined);
+  assert.equal(scriptFromText('Jaro: Bitte, lass das Licht noch an.',book).lines[0].track,book.lines[0].track);
+  const own=scriptFromText('Hana: Sag mir: Warum?\nMio: Vorsicht!\nHANA: Endlich zurück.',book);
+  assert.deepEqual(own.cast.map(a=>a.name),['Hana','Mio']);
+  const plan=directScript(own);
+  assert.equal(plan.recordings,0);
+  assert.deepEqual(plan.shots.map(s=>s.mood),['question','startled','relief']);
+  assert.deepEqual(plan.shots.map(s=>s.camera),['pair','close','close']);
+  assert.equal(scriptFromText('Mio: Hallo.',own).lines[0].actor,1);
+  assert.equal(scriptFromText('夜: 月が出た。\n海: 本当？').lines.length,2);
+});
+
+test('plan rejects unsafe, malformed and impossible input before a render can start',()=>{
+  for(const raw of ['','Leer',': Text','Ida:  ','A: Hi\nB: Hi\nC: Hallo','R: a\u0000b',
+    'A: \u202etext','R: '+'x'.repeat(133),'A: hi\n'.repeat(121),'R: '+'x'.repeat(24001)])assert.throws(()=>scriptFromText(raw));
+  const book=scriptFromText(exampleText);
+  for(const patch of [{sound:'no'},{captions:0},{hd:0},{cast:[book.cast[0],book.cast[0]]},{light:'constructor'},
+      {lines:[]},{lines:new Array(1)},{lines:Array(90).fill(book.lines[0])}]){
+    assert.throws(()=>directScript({...book,...patch} as Script));
+  }
+  for(const patch of [{camera:'cut'},{mood:'toString'},{pause:'4'},{actor:2},{text:' '},{pause:0}]){
+    assert.throws(()=>directScript({...book,lines:[{...book.lines[0],...patch}]} as Script));
+  }
+  assert.equal(lineFrames('Ja.',(frameLimit-4-8)*stride,8),frameLimit);
+  for(const n of [NaN,-1,34.67,(frameLimit-4-8)*stride+1])assert.throws(()=>lineFrames('Ja.',n,8));
+  const broken=voiced();broken.lines[0].track!.samples=100;
+  assert.throws(()=>directScript(broken));
+});
+
+test('all three speech entries use the integer film clock, hold the eye line and let only one actor speak',()=>{
+  const book=voiced(),plan=directScript(book);
+  assert.deepEqual(plan.shots.map(s=>s.frames),[59,43,50]);
+  assert.deepEqual(plan.shots.map(s=>s.start+s.line.offset),[4,63,106]);
+  assert.deepEqual(plan.shots.map(s=>s.camera),['pair','reverse','close']);
+  assert.equal(plan.frames,152);
+  assert.equal(plan.seconds,152/24);
+  for(const shot of plan.shots){
+    let openings=0;
+    for(let n=0;n<shot.frames;n++){
+      const left=framing(shot,0,n),right=framing(shot,1,n);
+      assert.ok(left.x<right.x&&left.flip===-1&&right.flip===1);
+      const actor=pose(shot,shot.actor,n);
+      const side=pose(shot,1-shot.actor,n);
+      assert.equal(side.mouth,0);
+      assert.ok(Number.isFinite(actor.gaze+actor.blink+side.dx+actor.tilt+side.dy));
+      if(n<lead||n>=shot.frames-shot.pause)assert.equal(actor.mouth,0);
+      else if(actor.mouth>0)openings++;
+    }
+    assert.ok(openings>12);
+  }
+  const cue=dialogueSrt(plan.shots);
+  assert.ok(cue.startsWith('1\r\n00:00:00,000 --> 00:00:02,458\r\nJaro · Bitte'));
+  assert.ok(cue.includes('00:00:02,458 --> 00:00:04,250\r\nIda · Wie lange denn?'));
+  assert.ok(cue.includes('00:00:04,250 --> 00:00:06,333'));
+  assert.equal(cue.split('-->').length,4);
+  const custom=scriptFromText('Lina: Alles da!\nMo: Ja.');
+  custom.lines[0].pause=18;
+  for(const s of directScript(custom).shots){
+    assert.equal(s.line.offset,0);
+    for(let n=s.frames-s.pause;n<s.frames;n++)assert.equal(speakingMouth(s,n).opening,0);
+  }
+});
+
+test('the last partial speech frame is padded once, with exact silence on either side',()=>{
+  const pcm=sample(2*stride+821);
+  for(let i=stride*2;i<pcm.length;i++)pcm.channels[1][i]=.24*Math.sin(i/7);
+  const mouth=voiceMouth(pcm);
+  assert.equal(mouth.length,3);
+  assert.deepEqual(mouth.slice(0,2).map(p=>p.opening),[0,0]);
+  assert.ok(mouth[2].opening>0);
+  assert.throws(()=>voiceMouth({...pcm,sampleRate:44100}));
+  assert.throws(()=>voiceMouth({...pcm,numberOfChannels:3}));
+  assert.throws(()=>voiceMouth({...pcm,length:0}));
+  pcm.channels[0][0]=NaN;
+  assert.throws(()=>voiceMouth(pcm));
+});
+
+test('per-line gain preserves anti-phase stereo, the exact last sample, lead, pauses and other clips',()=>{
+  const pcm=sample(4*stride-1),out=sample(12*stride);
+  for(const i of [0,1,145,pcm.length-1]){
+    pcm.channels[0][i]=.48;pcm.channels[1][i]=-.48;
+  }
+  const line=placeLine(out,pcm,3,7,3);
+  assert.equal(line.start,6*stride);assert.equal(line.end,10*stride-1);
+  assert.ok(out.channels[0][line.end-1]>.11);
+  assert.equal(out.channels[0][line.start],-out.channels[1][line.start]);
+  for(const c of out.channels){
+    assert.ok(c.slice(0,line.start).every(x=>x===0));
+    assert.ok(c.slice(line.end).every(x=>x===0));
+    assert.ok(c.slice(line.start+2,line.start+145).every(x=>x===0));
+  }
+  const mono=sample(stride,false);mono.channels[0][2]=.04;
+  placeLine(out,mono,0,3,0);
+  assert.equal(out.channels[0][2],out.channels[1][2]);
+  assert.throws(()=>placeLine(out,pcm,0,4,1));
+  assert.throws(()=>placeLine(out,pcm,8,7,0));
+  assert.throws(()=>placeLine(out,sample(stride),0,1,0));
+  pcm.channels[0][30]=NaN;
+  assert.throws(()=>placeLine(out,pcm,0,4,0));
+});
+
+test('dialogue books round-trip without audio and reject damage, extra metadata and substituted bytes',async()=>{
+  const book=scriptFromText('Mio: Am Hafen?\nAya: Genau.');book.lines[1].pause=18;
+  book.cast[0].coat='crimson';book.sound=false;
+  const saved=await saveDialogue(book,signal);
+  const open=(blob:Blob)=>loadDialogue(new File([blob],saved.name),signal);
+  const loaded=await open(saved.blob);
+  assert.deepEqual(loaded,book);
+  assert.equal((await saveDialogue(loaded,signal)).id,saved.id);
+  const bytes=new Uint8Array(await saved.blob.arrayBuffer());
+  bytes[bytes.length-5]^=1;
+  for(const bad of [new Blob([bytes]),saved.blob.slice(0,-1),new Blob([saved.blob,'trailing']),new Blob(['{}'])])
+    await assert.rejects(open(bad));
+  const manifest=JSON.parse(await saved.blob.slice(74).text());
+  for(const diff of [{extra:123},{hd:3},{light:'other'},{lines:[]},{version:'ZERO-Cut-1'}]){
+    const forged=await makePackage('Dialog',{...manifest,...diff},[],300000,signal);
+    await assert.rejects(open(forged.blob));
+  }
+  await assert.rejects(saveDialogue(voiced(),signal));
+});
+
+test('an 80-second timeline preserves every syllable and action contact and fills only flexible holds',async()=>{
+  const text=Array.from({length:22},(_,i)=>(i%2?'Hana':'Kai')+': Satz '+i+'.').join('\n');
+  const book=scriptFromText(text);
+  book.lines[7].camera='run';book.lines[8].camera='leap';book.lines[9].camera='lamp';
+  book.lines[10].camera='paper';book.lines[11].camera='letter';book.lines[12].camera='reply';
+  book.rain=true;book.credits={title:'Die letzte Fähre',series:'Nachtpost',episode:2};
+  const normal=directScript(book);
+  book.target=80;
+  const full=directScript(book);
+  assert.equal(full.frames,1920);
+  assert.equal(full.minimum,normal.frames);
+  assert.equal(full.shots[7].frames,60);
+  assert.equal(full.shots[8].frames,84);
+  assert.equal(full.shots[8].sounds.find(c=>c.kind==='land')?.frame,52);
+  assert.equal(full.shots[10].sounds.some(c=>c.kind==='paper'),true);
+  assert.ok(full.shots.every(s=>s.sounds.some(c=>c.kind==='rain')));
+  for(const s of full.shots){
+    const first=normal.shots[s.index];
+    assert.ok(s.frames<=240);
+    assert.equal(s.frames-s.pause,first.frames-first.pause);
+    assert.equal(s.start,s.index===0?0:full.shots[s.index-1].start+full.shots[s.index-1].frames);
+  }
+  assert.ok(dialogueSrt(full.shots).includes('--> 00:01:20,000'));
+  assert.ok(full.shots[9].sounds.filter(s=>s.kind==='switch').every(s=>lightPulse(s.frame+2)>.9));
+  assert.equal(lightPulse(48),0);
+  const save=await saveDialogue(book,signal);
+  const restored=await loadDialogue(new File([save.blob],save.name),signal);
+  assert.deepEqual(restored,book);
+  assert.deepEqual(directScript(restored),full);
+  for(const update of [{target:15},{target:81},{target:'80'},{rain:'no'},{credits:{...book.credits,episode:0}},
+      {credits:{...book.credits,title:''}},{lines:book.lines.slice(0,5)}])assert.throws(()=>directScript({...book,...update} as Script));
+  assert.throws(()=>directScript({...book,cast:[book.cast[0],{...book.cast[1],look:'jacket'}]}),/Kapuze/);
+  const action=scriptFromText('Kai: Ein viel zu langer Satz für einen Sprung über das Wasser.');
+  action.lines[0].camera='leap';
+  assert.throws(()=>directScript(action),/zu lang/);
+});
+
+test('missing voices are synthesized for the right roles, never replacing an existing take or partially applying a failure',async()=>{
+  const book=scriptFromText('Kai: Los!\nHana: Wirklich?\nKai: Los!\nHana: Alles gut.');
+  const manual=track(25083);book.lines[3].track=manual;
+  book.cast[0].voice='m1';book.cast[1].voice='f2';
+  assert.deepEqual(turnPlan(book).map(t=>t.voice),['m1','f2','m1']);
+  assert.throws(()=>turnPlan(book,3));
+  assert.throws(()=>turnPlan(book,8));
+  assert.throws(()=>turnPlan(scriptFromText('Ivo: ...')));
+  assert.throws(()=>turnPlan({...book,cast:[book.cast[0],{...book.cast[1],voice:'m1'}]}),/andere/);
+  let calls=0;
+  const filled=await voiceLines(book,undefined,signal,()=>{},async()=>{calls++;return track(40032);});
+  assert.equal(calls,2);
+  assert.equal(filled.lines[3].track,manual);
+  assert.equal(filled.lines[0].track?.file,filled.lines[2].track?.file);
+  assert.equal(filled.lines[1].track?.draft?.voice,'f2');
+  assert.equal(filled.lines[1].track?.draft?.mood,'question');
+  assert.equal(turnPlan(filled,1)[0].direction,'actor-quiet');
+  assert.throws(()=>turnPlan(filled));
+  assert.throws(()=>turnPlan(filled,3));
+  const perform=async({index}:{index:number})=>{
+    if(index===1)throw Error('failure');
+    return track(34567);
+  };
+  await assert.rejects(voiceLines(book,undefined,signal,()=>{},perform),/Zeile 2.*Hana/);
+  assert.equal(directScript(book).recordings,1);
+  const cancel=new AbortController();
+  await assert.rejects(voiceLines(book,undefined,cancel.signal,()=>{},async()=>{
+    cancel.abort();return track(80);
+  }),{name:'AbortError'});
+  assert.equal(directScript(book).recordings,1);
+  const before=directScript(filled);
+  const change={...filled,credits:{title:'Morgen',series:'',episode:1}};
+  for(const i of [0,1,2,3]){
+    const shot=before.shots[i];
+    assert.equal(dialoguePictureKey(filled,shot)===dialoguePictureKey(change,shot),i===1||i===2);
+  }
+});
+
+test('only identical pictures are reused and cancellation cannot enter the encoder or mix',async()=>{
+  const book=voiced(),plan=directScript(book);
+  const key=(s:Script,i=0)=>dialoguePictureKey(s,directScript(s).shots[i]);
+  assert.equal(key({...book,sound:false}),key(book));
+  for(const patch of [{hd:true},{captions:false},{light:'dawn' as const}])assert.notEqual(key({...book,...patch}),key(book));
+  const cache:DialogueCache=new Map([[key(book),{file:new File(['verified'],'a.mp4'),frames:59,width:1280,height:720,setup:'a'}]]);
+  assert.equal(trimDialogueCache({...book,sound:false},cache).ready,1);
+  book.lines[1].mood='relief';
+  assert.equal(trimDialogueCache(book,cache).ready,1);
+  book.lines[0].mood='startled';
+  assert.equal(trimDialogueCache(book,cache).ready,0);assert.equal(cache.size,0);
+  assert.throws(()=>checkLines(plan.shots,true));
+  assert.throws(()=>checkLines(Array(60).fill(plan.shots[0])));
+  assert.equal(checkLines(plan.shots),3);
+  assert.throws(()=>checkLines([{frames:12,line:{role:'A',text:'Hi',offset:1}}]));
+  assert.throws(()=>checkLines([{frames:12,line:{role:'A',text:'',offset:0}}]));
+  assert.throws(()=>checkLines([{frames:12,line:{role:'',text:'abc',offset:0}}]));
+  const cancel=AbortSignal.abort();
+  await assert.rejects(renderDialogue(book,cancel,()=>{},cache),{name:'AbortError'});
+  await assert.rejects(clipVoices(plan.shots,cancel),{name:'AbortError'});
+  await assert.rejects(makeDrawnShot(50,false,cancel,()=>{},()=>{throw Error('opened');}),{name:'AbortError'});
+});
+
+function localSlot(){
+  let current:Snapshot|undefined;
+  const bytes=new Map<number,ArrayBuffer>();
+  const slot:DialogueSlot={
+    async head(){return changeSlot(current,{op:'head'}).meta;},
+    async read(state,index){
+      const step=changeSlot(current,{op:'part',current:state,index});
+      return bytes.get(step.read!)!;
+    },
+    async start(next,body){
+      const step=changeSlot(current,{op:'start',next,body});
+      bytes.set(step.write!,body);current=step.meta;return current!;
+    },
+    async append(state,part,body){
+      const step=changeSlot(current,{op:'append',current:state,part,body});
+      bytes.set(step.write!,body);current=step.meta;return current!;
+    },
+    async remove(state){
+      const step=changeSlot(current,{op:'remove',current:state});
+      if(step.remove){current=undefined;bytes.clear();}
+    },
+  };
+  return {slot,bytes};
+}
+
+test('saving a shot cannot overwrite another book, accept stale windows or lose the previous checkpoint',async()=>{
+  const {slot,bytes}=localSlot();
+  const book=scriptFromText(exampleText);
+  await assert.rejects(beginShoot(book,slot,AbortSignal.abort()),{name:'AbortError'});
+  assert.equal(bytes.size,0);
+  const a=await beginShoot(book,slot,signal);
+  const opened=await recoverShoot(slot,a,signal,()=>{});
+  assert.equal(lineText(opened.book),exampleText);
+  assert.equal(opened.cache.size,0);
+  assert.equal(opened.writable,true);
+  await assert.rejects(beginShoot(book,slot,signal),/geändert/);
+  await assert.rejects(beginShoot({...book,sound:!book.sound},slot,signal,a),/geändert/);
+  const part={index:0,picture:'a'.repeat(64),size:50,digest:'c'.repeat(64)};
+  await assert.rejects(slot.append(a,part,new ArrayBuffer(49)),/unvollständig/);
+  assert.deepEqual(await slot.head(),a);
+  const b=await slot.append(a,part,new ArrayBuffer(50));
+  await assert.rejects(slot.remove(a),/geändert/);
+  await assert.rejects(slot.append(a,{...part,index:1},new ArrayBuffer(50)),/geändert/);
+  await assert.rejects(slot.append(b,part,new ArrayBuffer(50)),/unvollständig/);
+  assert.deepEqual(await slot.head(),b);
+  assert.equal(bytes.size,2);
+  assert.deepEqual(await beginShoot(book,slot,signal,b),b);
+  assert.throws(()=>snapshot({...b,pictures:[{...part,index:b.count}]}),/unvollständig/);
+  assert.throws(()=>snapshot({...b,pictures:[{...part,size:220*1024*1024},{...part,index:1}]}),/unvollständig/);
+  await slot.remove(b);
+  assert.equal(await slot.head(),undefined);
+  const again=await beginShoot(book,slot,signal);
+  assert.notEqual(again.owner,a.owner);
+  await assert.rejects(slot.remove(a),/geändert/);
+});
+
+test('recovery detects changed script bytes and drops damaged, stale or misassigned video without changing the saved copy',async()=>{
+  const {slot,bytes}=localSlot();
+  const book=scriptFromText(exampleText);
+  const key=dialoguePictureKey(book,directScript(book).shots[0]);
+  const start=await beginShoot(book,slot,signal);
+  const movie=new File([new Uint8Array(100)],'test.mp4');
+  await assert.rejects(keepPicture(slot,start,0,key,movie,AbortSignal.abort()),{name:'AbortError'});
+  const next=await keepPicture(slot,start,0,key,movie,signal);
+  assert.equal(await keepPicture(slot,next,1,key,movie,signal),next);
+  assert.equal(bytes.size,2);
+  new Uint8Array(bytes.get(0)!)[65]=5;
+  const resumed=await recoverShoot(slot,next,signal,()=>{});
+  assert.equal(resumed.missed,1);assert.equal(resumed.cache.size,0);
+  assert.equal(resumed.writable,false);assert.equal(lineText(resumed.book),exampleText);
+  assert.deepEqual(await slot.head(),next);
+  const stale={...next,renderer:next.renderer+1};
+  const replaced={...slot,head:async()=>stale,read:async(_:Snapshot,i:number)=>bytes.get(i)!};
+  const old=await recoverShoot(replaced,stale,signal,()=>{});
+  assert.equal(old.cache.size,0);assert.equal(old.writable,false);
+  const raced={...slot,head:async()=>undefined};
+  await assert.rejects(recoverShoot(raced,next,signal,()=>{}),/geändert/);
+  new Uint8Array(bytes.get(-1)!)[0]^=1;
+  await assert.rejects(recoverShoot(slot,next,signal,()=>{}),/unvollständig/);
+  assert.deepEqual(await slot.head(),next);
+});
+
+test('one continuous stereo memo splits in the room tone without losing any samples or changing role order',async()=>{
+  const pcm=sample(rate*5+23);
+  for(let i=0;i<pcm.length;i++){
+    const speaking=(i>=rate*.1&&i<rate*.9)||(i>=rate*2&&i<rate*27/10)||(i>=rate*3.8&&i<rate*4.85);
+    const v=(speaking?.082:.00011)*Math.sin(i*.05);
+    pcm.channels[0][i]=v+.002;pcm.channels[1][i]=-v+.001;
+  }
+  const spans=splitMemo(pcm,700);
+  assert.deepEqual(spans,[{start:0,end:69600},{start:69600,end:156000},{start:156000,end:pcm.length}]);
+  assert.equal(spans.reduce((sum,s)=>sum+s.end-s.start,0),pcm.length);
+  assert.equal(splitMemo(pcm,1500).length,1);
+  pcm.channels[0].fill(0);
+  assert.deepEqual(splitMemo(pcm,700),spans);
+  const book=scriptFromText(exampleText);
+  assert.deepEqual(memoLines(book,'first'),[0,2]);
+  assert.deepEqual(memoLines(book,'second'),[1]);
+  assert.deepEqual(memoLines(book,'both'),[0,1,2]);
+  assert.throws(()=>splitMemo(pcm,0 as 700),/nicht lesbar/);
+  pcm.channels[1][5]=NaN;
+  assert.throws(()=>splitMemo(pcm,700),/nicht lesbar/);
+  assert.throws(()=>splitMemo(sample(48000),700),/Stimme/);
+  await assert.rejects(planMemo(book,new File([],'empty.wav'),'first',700,AbortSignal.abort(),()=>{}),{name:'AbortError'});
+  await assert.rejects(planMemo(book,new File([],'empty.wav'),'second',700,signal,()=>{}),/zwei Zeilen/);
+  assert.equal(book.lines.some(l=>l.track),false);
+});
+
+test('the eye close-up follows either actor and detaches the drop on the blink without changing shot or voice times',async()=>{
+  const book=scriptFromText(exampleText);
+  const old=directScript(book);
+  for(const line of book.lines)line.camera='tear';
+  const next=directScript(book);
+  assert.equal(next.frames,old.frames);
+  assert.equal(dialogueSrt(next.shots),dialogueSrt(old.shots));
+  assert.equal(tearMotion(.415).blink,0);
+  assert.equal(tearMotion(.43).travel,0);
+  assert.equal(tearMotion(0).film,0);
+  assert.equal(tearMotion(1).travel,1);
+  for(const shot of next.shots){
+    let last=0;
+    for(let i=0;i<shot.frames;i++){
+      const values=tearMotion(i/(shot.frames-1));
+      assert.ok(values.travel>=last&&values.travel<=1);
+      assert.ok(values.height>0&&values.width>0);
+      assert.ok(values.blink>=0&&values.blink<=1);
+      last=values.travel;
+      const frame=framing(shot,shot.actor,i);
+      assert.equal(frame.flip,shot.actor?1:-1);
+      assert.ok(frame.k>4&&frame.k<5);
+    }
+    assert.notEqual(dialoguePictureKey(book,shot),dialoguePictureKey(book,old.shots[shot.index]));
+  }
+  const saved=await saveDialogue(book,signal);
+  assert.deepEqual(await loadDialogue(new File([saved.blob],saved.name),signal),book);
+});

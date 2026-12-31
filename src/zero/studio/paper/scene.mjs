@@ -61,6 +61,10 @@ function finish(p,light,frame){
   }
  });
 }
+export function wardrobe(p,actor){
+ return material(p,dye(coats[actor.coat],false),dye(locks[actor.hair],true));
+}
+export {finish};
 export function makeStage(target,settings,frames){
  const close=settings.shot==='face';
  const scale=target.width>=1600?1:target.width>=1200?.8:.45;
