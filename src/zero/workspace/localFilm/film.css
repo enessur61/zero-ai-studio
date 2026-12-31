@@ -1,0 +1,23 @@
+@import "../../../../index.css";
+@source "../Cel*.tsx";
+@source "../AnimeScenePanel.tsx";
+@source "../PencilTest.tsx";
+
+/* Keep option labels legible on WebKit's native light picker. */
+:root { color-scheme: dark; }
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: #1e293b;
+  background-image: linear-gradient(45deg, transparent 50%, #cbd5e1 50%),
+    linear-gradient(135deg, #cbd5e1 50%, transparent 50%);
+  background-position: calc(100% - 1rem) 50%, calc(100% - .7rem) 50%;
+  background-size: .3rem .3rem;
+  background-repeat: no-repeat;
+  padding-right: 1.65rem;
+  color: #f8fafc;
+}
+select:focus-visible, summary:focus-visible, button:focus-visible, a:focus-visible {
+  outline: 2px solid #ffc2a6;
+  outline-offset: 3px;
+}

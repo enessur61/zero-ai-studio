@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState,type ReactNode,type Ref} from 'react';
+import {useEffect,useRef,useState,type ComponentType,type ReactNode,type Ref} from 'react';
 import {Clapperboard} from 'lucide-react';
 import {CelVideoPlayer} from './CelVideoPlayer.tsx';
 import {CelSoundPanel} from './CelSoundPanel.tsx';
@@ -10,12 +10,18 @@ import {MAX_VIDEO_EXPORT_BYTES} from '../../../lib/videoValidation.ts';
 import {cutTooLarge,cutList,inspectCutClip,makeCelCut,type CutClip} from '../studio/celCut.ts';
 import {fps} from '../studio/celAnimation.ts';
 import {planCutFiles,readCutFiles} from '../studio/celCutProject.ts';
+import {voiceForCut} from '../studio/celCutAudio.ts';
 import {triggerBrowserDownload} from '../../../lib/videoExport.ts';
 
 type Movie=Awaited<ReturnType<typeof makeCelCut>>;
 type Voice={file:File;start:CutClip};
 export type AnimeClip={movie:Blob;sounds:SoundCue[];voice?:File};
-type Props={disabled:boolean;latest?:Blob;anime?:AnimeClip;target?:Ref<HTMLDetailsElement>;onBusy:(busy:boolean)=>void;showResult:(movie:Movie)=>ReactNode};
+/** A bundled local example enters the same validation path as a user-selected file. */
+export type CutExample={
+  Card:ComponentType<{open:()=>void;locked:boolean}>;
+  read:(signal:AbortSignal)=>Promise<File>;
+};
+type Props={example?:CutExample;disabled:boolean;latest?:Blob;anime?:AnimeClip;target?:Ref<HTMLDetailsElement>;onBusy:(busy:boolean)=>void;showResult:(movie:Movie)=>ReactNode};
 const control='min-h-11 rounded-lg border border-white/15 bg-white/[.04] px-2 py-2 text-xs font-medium text-slate-100 disabled:opacity-40';
 const primary='min-h-12 w-full rounded-lg bg-[#ffc2a6] px-3 py-2 text-sm font-semibold text-[#241627] disabled:opacity-40';
 const dropdown='mt-1 min-h-11 w-full min-w-0 max-w-full truncate rounded-lg bg-slate-800 px-2 text-base text-white';
@@ -43,7 +49,7 @@ function VoicePreview({file}:{file:File}){
   return url?<audio aria-label="Eigene Aufnahme" controls preload="metadata" className="max-w-full w-full" src={url}/>:null;
 }
 
-export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Props){
+export function CelCutPanel({example,disabled,latest,anime,target,onBusy,showResult}:Props){
   const [clips,setClips]=useState<CutClip[]>([]);
   const [index,setIndex]=useState(0);
   const [voice,setVoice]=useState<Voice>();
@@ -151,18 +157,30 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
   }
   function prepare(){
     void run(async(signal,progress)=>{
-      progress(10,'Schnittliste sichern');
       const take=voice?{file:voice.file,at:clips.indexOf(voice.start)}:undefined;
+      // The exporter already verified an unchanged recording. An unfinished
+      // cut needs the same placement and decode check as a reopened project.
+      if(take&&!result){
+        progress(5,'Aufnahme im Schnitt prüfen');
+        const list=cutList(clips);
+        await voiceForCut(take.file,list.frames,list.starts[take.at],signal);
+        signal.throwIfAborted();
+      }
+      progress(10,'Schnittliste sichern');
       const project=await planCutFiles(clips,take,signal);
       signal.throwIfAborted();
       setBackup(project);
     });
   }
-  function restore(files:File[]|'cut'|'flight'|'night'){
+  function restore(files:File[]|'cut'|'flight'|'night'|'example'){
     if(n||!files.length)return;
     void run(async(signal,progress)=>{
       let parts:File[];
-      if(files==='night'){
+      if(files==='example'){
+        if(!example)return;
+        progress(1,'Filmbeispiel prüfen');
+        parts=[await example.read(signal)];
+      }else if(files==='night'){
         progress(1,'Abend und Nacht laden');
         parts=[await readCraneSample('night',signal)];
       }else if(files==='flight'){
@@ -192,6 +210,7 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
       <span aria-hidden="true" className="text-lg text-slate-400">⌄</span>
     </summary>
     <div className="space-y-3 border-t border-white/10 pb-4 pt-3">
+      {!n&&example&&<example.Card locked={locked} open={()=>restore('example')}/>}
       {!n&&hasNightCut()&&<section aria-label="Abend und Nacht" className="overflow-hidden rounded-xl border border-white/10 bg-[#211f32]">
         <video playsInline controls preload="none" poster={nightFolder+'Nacht.jpg'} src={nightFilm}
           aria-label="Nao · Abend und Nacht" className="aspect-video w-full bg-black object-contain"/>
@@ -280,7 +299,9 @@ export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Pro
       {result&&!activity&&<div className="space-y-2 border-t border-white/10 pt-3">
         <p className="text-xs text-emerald-100">Alle H.264-Bilddaten stimmen mit den Originalen überein.</p>
         {showResult(result)}
-        <p className="pt-2 text-xs leading-5 text-slate-300">Sichere Originalclips, Schnitt, Geräusche und Aufnahme als eine .zero-Datei. Ältere JSON-Projekte öffnest du wie bisher mit allen Teilen zusammen.</p>
+      </div>}
+      {n>0&&!activity&&<div className="space-y-2 border-t border-white/10 pt-3">
+        <p className="text-xs leading-5 text-slate-300">Sichere deinen Schnitt jederzeit als .zero-Datei. Originalclips, Geräusche und Aufnahme sind enthalten. Ältere JSON-Projekte öffnest du mit allen Teilen zusammen.</p>
         {!backup?<button type="button" className={control+' w-full'} disabled={locked} onClick={()=>prepare()}>Schnittprojekt vorbereiten</button>:<>
           <button type="button" className={control+' w-full'} disabled={locked} onClick={()=>{
             try{

@@ -5,7 +5,7 @@ import { checkLayers, distributeExposures, exposurePlan, fps, frameLimit, openDr
 import { makeCelMovie } from '../studio/celMovie.ts';
 import { planCelArchive,readCelArchive } from '../studio/celProject.ts';
 import { AnimeScenePanel } from './AnimeScenePanel.tsx';
-import { CelCutPanel, type AnimeClip } from './CelCutPanel.tsx';
+import { CelCutPanel, type AnimeClip, type CutExample } from './CelCutPanel.tsx';
 import { CelVideoPlayer } from './CelVideoPlayer.tsx';
 import { PencilTest } from './PencilTest.tsx';
 import { drawingSamples,hasCraneSample,readCraneSample,type DrawingSample } from './craneSample.ts';
@@ -84,7 +84,7 @@ function DrawingView({sheet,index,onion}:{sheet:Sheet;index:number;onion:boolean
 }
 
 const initial:Sheet={drawings:[],wide:true,hd:false,repetitions:1};
-export function CelAnimationPanel({disabled}:{disabled:boolean}){
+export function CelAnimationPanel({disabled,example}:{disabled:boolean;example?:CutExample}){
   const [sheet,setSheet]=useState<Sheet>(initial);
   const [index,setIndex]=useState(0);
   const [onion,setOnion]=useState(false);
@@ -102,11 +102,12 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
     target.scrollIntoView({block:'start'});
   }
   useEffect(()=>{
+    if(example&&cutTarget.current&&!window.location.hash)cutTarget.current.open=true;
     const open=()=>{if(window.location.hash==='#abend-und-nacht')reveal(cutTarget.current);};
     open();
     window.addEventListener('hashchange',open);
     return ()=>window.removeEventListener('hashchange',open);
-  },[]);
+  },[example]);
   const [backup,setBackup]=useState<Awaited<ReturnType<typeof planCelArchive>>>();
   const [notice,setNotice]=useState('');
   const [clear,setClear]=useState(false);
@@ -328,7 +329,7 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
       {clear&&<button type="button" className={control+' ml-2'} disabled={locked} onClick={()=>setClear(false)}>Behalten</button>}
     </div>
   </details>
-  <CelCutPanel anime={anime} target={cutTarget} disabled={disabled||Boolean(activity)||animeBusy} onBusy={setCutBusy} latest={movie?.movie}
+  <CelCutPanel example={example} anime={anime} target={cutTarget} disabled={disabled||Boolean(activity)||animeBusy} onBusy={setCutBusy} latest={movie?.movie}
     showResult={result=><Result result={result} cut/>}/>
   </>;
 }
