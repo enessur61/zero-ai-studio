@@ -384,6 +384,7 @@
         "tests/speechSpectrum.test.ts",
         "docs/development/zero-speech-rig.md",
         "src/zero/studio/speechClock.ts",
+        "src/zero/studio/speechMatch.ts",
         "tests/speechClock.test.ts",
         "src/zero/studio/facialPerformance.ts",
         "tests/facialPerformance.test.ts",

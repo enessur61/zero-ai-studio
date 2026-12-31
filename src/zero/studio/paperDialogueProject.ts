@@ -2,7 +2,9 @@ import {awaitVideoRead,MAX_VIDEO_EXPORT_BYTES} from '../../../lib/videoValidatio
 import {MAX_VIDEO_SCENES} from '../../../server/filmLimits.ts';
 import {sha256Blob} from './localArtifactShelf.ts';
 import {makePackage,openPackage} from './celPackage.ts';
-import {frameLimit} from './celAnimation.ts';
+import {frameLimit,fps} from './celAnimation.ts';
+import {isolatedSpeechClock} from './speechMatch.ts';
+import {readTweaks} from './paperPerformance.ts';
 import {decodeCutVoice} from './celCutAudio.ts';
 import {localRecording} from './paperTake.ts';
 import {actorFields,draftFields,timingOptions,directScript,exampleText,invalidDialogue,lineSettings,scriptFromText,voiceMouth,
@@ -20,9 +22,11 @@ export async function dialogueRecording(input:File,signal:AbortSignal):Promise<T
   const digest=await awaitVideoRead(()=>sha256Blob(file),signal);
   const pcm=await decodeCutVoice(file,signal,frameLimit);
   signal.throwIfAborted();
-  const mouth=voiceMouth(pcm);
+  const clock=file.type==='audio/wav'&&file.size<=2*1024*1024&&pcm.numberOfChannels===1
+    ?isolatedSpeechClock(new Uint8Array(await awaitVideoRead(()=>file.arrayBuffer(),signal)),pcm,fps):undefined;
+  const mouth=voiceMouth(pcm,clock);
   if(!mouth.some(p=>p.opening>0))throw Error('Die Aufnahme enthält keine erkennbare Stimmbewegung. Bitte prüfe sie.');
-  return {file,digest,samples:pcm.length,mouth};
+  return {file,digest,samples:pcm.length,mouth,...(clock?{clock}:{})};
 }
 
 export async function openDialogueExample(signal:AbortSignal){
@@ -40,7 +44,8 @@ export async function openDialogueExample(signal:AbortSignal){
 function manifest(s:Script){
   directScript(s);
   return {version,cast:s.cast.map(actorFields),light:s.light,hd:s.hd,captions:s.captions,sound:s.sound,...timingOptions(s),
-    lines:s.lines.map(l=>({...lineSettings(l),audio:l.track?{digest:l.track.digest,size:l.track.file.size,...draftFields(l.track.draft)}:null}))};
+    lines:s.lines.map(l=>({...lineSettings(l),audio:l.track?{digest:l.track.digest,size:l.track.file.size,...draftFields(l.track.draft),
+      ...(l.track.tweaks?.length?{tweaks:l.track.tweaks}:{})}:null}))};
 }
 export async function saveDialogue(s:Script,signal:AbortSignal){
   signal.throwIfAborted();
@@ -78,7 +83,8 @@ export async function loadDialogue(file:File,signal:AbortSignal):Promise<Script>
         found.set(digest,track);at+=size;
       }
       if(track.file.size!==size)throw Error(invalidDialogue);
-      l.track={...track,...draftFields(entry.audio.draft)};
+      l.track={...track,...draftFields(entry.audio.draft),
+        ...(entry.audio.tweaks===undefined?{}:{tweaks:readTweaks(entry.audio.tweaks,track.mouth.length)})};
     }
     loaded.lines.push(l);
   }

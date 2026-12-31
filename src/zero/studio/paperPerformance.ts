@@ -47,15 +47,27 @@ export function readSettings(value:unknown):AnimeSettings{
     !Number.isSafeInteger(s.seconds)||s.seconds<1||s.seconds>6||typeof s.sound!=='boolean'||typeof s.paper!=='boolean'||
     typeof s.hd!=='boolean'||!Array.isArray(s.tweaks)||s.tweaks.length>frameCount(s)||s.shot!=='face'&&s.tweaks.length)
     throw Error(invalidTake);
+  const tweaks=readTweaks(s.tweaks,frameCount(s));
+  const {shot,seconds,coat,hair,light,expression,camera,wind,paper,hd,sound}=s;
+  return {shot,seconds,coat,hair,light,expression,camera,wind,paper,hd,sound,tweaks};
+}
+
+export function readTweaks(input:readonly Tweak[],count:number):Tweak[]{
+  if(!Array.isArray(input)||!Number.isSafeInteger(count)||count<1||count>frameLimit||input.length>count)throw Error(invalidTake);
   let previous=-1;
-  const tweaks=Array.from(s.tweaks,(t:Tweak)=>{
-    if(!exactKeys(t,['frame','pose'])||!Number.isSafeInteger(t.frame)||t.frame<=previous||t.frame>=frameCount(s)||
+  return Array.from(input,(t:Tweak)=>{
+    if(!exactKeys(t,['frame','pose'])||!Number.isSafeInteger(t.frame)||t.frame<=previous||t.frame>=count||
       !known(t.pose,mouthNames))throw Error(invalidTake);
     previous=t.frame;
     return {frame:t.frame,pose:t.pose};
   });
-  const {shot,seconds,coat,hair,light,expression,camera,wind,paper,hd,sound}=s;
-  return {shot,seconds,coat,hair,light,expression,camera,wind,paper,hd,sound,tweaks};
+}
+
+export function correctedGuide(guide:Shape[],tweaks?:readonly Tweak[]){
+  if(tweaks===undefined)return guide;
+  const result=guide.slice();
+  for(const t of readTweaks(tweaks,guide.length))result[t.frame]={...mouth[t.pose]};
+  return result;
 }
 
 export function correctMouth(s:AnimeSettings,frame:number,pose:Pose|'auto'){
@@ -73,7 +85,8 @@ export function lips(s:AnimeSettings,frame:number,guide?:readonly Shape[]){
 // let water or footsteps open the jaw. Choose the most energetic channel
 // per frame so antiphase stereo and hard pans cannot cancel each other.
 type Voice=Pick<AudioBuffer,'sampleRate'|'numberOfChannels'|'length'|'getChannelData'>;
-export function mouthGuide(mix:Voice,frames:number):Shape[]{
+export function mouthGuide(mix:Voice,frames:number,clock?:Uint8Array):Shape[]{
+  if(clock!==undefined&&(!(clock instanceof Uint8Array)||clock.length!==frames||clock.some(c=>c>8)))throw Error(invalidTake);
   const stride=rate/fps;
   if(!Number.isInteger(frames)||frames<1||frames>frameLimit||mix.sampleRate!==rate||mix.length!==frames*stride||
     ![1,2].includes(mix.numberOfChannels))throw Error(invalidTake);
@@ -98,12 +111,13 @@ export function mouthGuide(mix:Voice,frames:number):Shape[]{
   const peak=bands.at(-1)!;
   const gate=Math.max(.0003,peak/65,Math.min(.11*peak,bands[Math.floor(frames*.12)]*1.6));
   const top=Math.max(gate+.0001,peak*.35,bands[Math.floor(frames*.92)]);
-  const reader=createSpectrumReader();
-  return levels.map(({sample,from,to,rms})=>{
+  const reader=clock?undefined:createSpectrumReader();
+  return levels.map(({sample,from,to,rms},frame)=>{
     if(rms<=gate)return mouth.closed;
     const amplitude=Math.min(1,(rms-gate)/(top-gate));
     const estimate={width:1,opening:.84*Math.sqrt(amplitude)};
-    return articulateMouth(reader(sample,rate,from,to),amplitude,estimate)??estimate;
+    const cue=clock?{code:clock[frame],source:'synthesis' as const,confidence:1}:reader?.(sample,rate,from,to);
+    return articulateMouth(cue,amplitude,estimate)??estimate;
   });
 }
 

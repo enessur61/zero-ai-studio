@@ -5,10 +5,11 @@ import {freshCutMix} from '../studio/celCutAudio.ts';
 import {clipVoices} from '../studio/celLines.ts';
 import {overlaySounds} from '../studio/celFoley.ts';
 import {dialogueStage} from '../studio/paper/conversation.mjs';
-import {framings,type directScript,type Script} from '../studio/paperDialogue.ts';
+import {adjustTrack,framings,type directScript,type Script,type Track} from '../studio/paperDialogue.ts';
+import {mouthNames,type Tweak} from '../studio/paperPerformance.ts';
 
 type Plan=ReturnType<typeof directScript>;
-type Props={book:Script;plan:Plan;index:number;disabled:boolean;onPlay:(playing:boolean)=>void};
+type Props={book:Script;plan:Plan;index:number;disabled:boolean;onPlay:(playing:boolean)=>void;onTrack:(track:Track)=>void};
 type Playback={abort:AbortController;context?:AudioContext;source?:AudioBufferSourceNode;raf?:number};
 const button='min-h-11 flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2 text-xs font-semibold text-slate-100 disabled:opacity-40';
 function release(t:Playback){
@@ -21,7 +22,7 @@ function release(t:Playback){
 
 /** One live stage at a time. Use the same decoded voices and sample clock
  * as the exported mix. Skip preview frames on slow devices, never audio. */
-export function DialogueMonitor({book,plan,index,disabled,onPlay}:Props){
+export function DialogueMonitor({book,plan,index,disabled,onPlay,onTrack}:Props){
   const area=useRef<HTMLCanvasElement>(null);
   const player=useRef<Playback|undefined>(undefined);
   const [issue,warn]=useState('');
@@ -31,6 +32,11 @@ export function DialogueMonitor({book,plan,index,disabled,onPlay}:Props){
   const shot=plan.shots[position.index]??plan.shots[index];
   const draw=useRef<ReturnType<typeof dialogueStage>|undefined>(undefined);
   const frame=Math.min(position.frame,shot.frames-1);
+  const voice=book.lines[index].track;
+  const relative=frame-shot.line.offset;
+  const editable=voice&&relative>=0&&relative<voice.mouth.length;
+  const correction=voice?.tweaks?.find(t=>t.frame===relative);
+  const setVoiceFrame=(n:number)=>setPosition({index,frame:n+shot.line.offset});
   function stop(){
     if(player.current){release(player.current);player.current=undefined;}
     onPlay(false);setMode('ready');
@@ -118,6 +124,40 @@ export function DialogueMonitor({book,plan,index,disabled,onPlay}:Props){
         <button type="button" className={button} disabled={disabled} onClick={()=>void play(false)}>Nur Zeile {index+1}</button>
       </>}
     </div>
+    {voice&&!busy&&shot.index===index&&['pair','reverse','close'].includes(shot.camera)&&
+      <details className="rounded-xl border border-white/10 px-3 text-xs leading-5 text-slate-300">
+        <summary className="cursor-pointer py-3 font-semibold text-slate-100">
+          Lippen bearbeiten · {voice.clock?'Lautzeiten':'Tonanalyse'}
+        </summary>
+        <div className="space-y-2 pb-3">
+          <p>{voice.clock?'Die Aufnahme liefert die Lautzeiten.':'ZERO schätzt die Lippenform aus dem Ton.'} Korrekturen gelten für ein Bild dieser Aufnahme.</p>
+          <div className="flex items-center gap-2">
+            <button type="button" className={button} disabled={disabled||!editable||relative===0}
+              onClick={()=>setVoiceFrame(relative-1)}>−1 Bild</button>
+            <button type="button" className={button} disabled={disabled}
+              onClick={()=>setVoiceFrame(Math.max(0,voice.mouth.findIndex(p=>p.opening>.06)))}>Zum Wort</button>
+            <button type="button" className={button} disabled={disabled||!editable||relative>=voice.mouth.length-1}
+              onClick={()=>setVoiceFrame(relative+1)}>+1 Bild</button>
+          </div>
+          {editable?<label className="block">
+            Mundstellung · Bild {frame+1}
+            <select className="mt-1 block min-h-11 w-full rounded-lg border border-white/15 bg-[#1a1e2b] px-2 text-sm text-white"
+              aria-label="Mundstellung im Dialogbild" disabled={disabled} value={correction?.pose??'auto'}
+              onChange={e=>onTrack(adjustTrack(voice,relative,e.target.value as Tweak['pose']|'auto'))}>
+              <option value="auto">Automatisch</option>
+              {Object.entries(mouthNames).map(([v,name])=><option key={v} value={v}>{name}</option>)}
+            </select>
+          </label>:<p>Die Aufnahme läuft von Bild {shot.line.offset+1} bis {shot.line.offset+voice.mouth.length}.</p>}
+          {Boolean(voice.tweaks?.length)&&<label className="block">Zu einer Korrektur springen
+            <select className="mt-1 block min-h-11 w-full rounded-lg border border-white/15 bg-[#1a1e2b] px-2 text-sm text-white"
+              aria-label="Korrigiertes Bild" disabled={disabled} value={correction?.frame??''}
+              onChange={e=>{if(e.target.value!=='')setVoiceFrame(Number(e.target.value));}}>
+              <option value="" disabled>Bild wählen</option>
+              {voice.tweaks?.map(t=><option key={t.frame} value={t.frame}>{t.frame+shot.line.offset+1} · {mouthNames[t.pose]}</option>)}
+            </select>
+          </label>}
+        </div>
+      </details>}
     {issue&&<p role="alert" className="text-xs text-amber-100">{issue}</p>}
   </section>;
 }

@@ -3,30 +3,10 @@ import { castAudioDigest, readCastTimeline, type CastTimeline } from '../../../l
 import { isLocalVoice, matchesLocalRoleTake } from '../memory/localCast.ts';
 import { embeddedStudioWav, readStudioPcmWav } from '../../../lib/localAudioEditor.ts';
 import { resolveLinkedRoleTake } from '../memory/roleTakeIdentity.ts';
-import { piperTakeFromUrl, type PiperTake } from './piperTake.mjs';
+import { piperTakeFromUrl } from './piperTake.mjs';
+import { corresponds } from './speechMatch.ts';
 
 type Voice = Pick<AudioBuffer,'sampleRate'|'numberOfChannels'|'length'|'getChannelData'>;
-
-// A recording's duration information is useful only at the offset of that same
-// recording in the final mix. Compare waveform samples over the entire line,
-// allowing gain changes, PCM rounding, fades and decoder sample-rate conversion.
-// This correspondence check supplements (and never replaces) the two digests.
-function corresponds(take: Omit<PiperTake,'cues'>, rate: number, mix: Float32Array, start: number, end: number) {
-  const ratio = rate / take.sampleRate;
-  if (Math.abs(take.length * ratio - (end - start)) > 3) return false;
-  const stride = Math.max(1, Math.floor(take.length / 4096));
-  let dot=0, voice=0, power=0;
-  for (let i=0; i<take.length; i+=stride) {
-    const pos = i * ratio, j = Math.floor(pos);
-    if (start + j + 1 >= end) break;
-    const a=take.sample(i);
-    const b=mix[start+j]+(mix[start+j+1]-mix[start+j])*(pos-j);
-    dot+=a*b;
-    voice+=a*a;
-    power+=b*b;
-  }
-  return voice>1e-6 && power>1e-6 && dot / Math.sqrt(voice*power) >= .94;
-}
 
 /** eSpeak has no phoneme duration map. Only permit an energy comparison
  * when this very take starts at the original mix offset. The mixer can

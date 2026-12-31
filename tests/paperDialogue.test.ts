@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {directScript,dialoguePictureKey,exampleText,lead,lineFrames,lineText,scriptFromText,voiceMouth,
+import {adjustTrack,directScript,dialoguePictureKey,exampleText,lead,lineFrames,lineText,scriptFromText,voiceMouth,
   type Script,type Track} from '../src/zero/studio/paperDialogue.ts';
 import {loadDialogue,saveDialogue} from '../src/zero/studio/paperDialogueProject.ts';
 import {renderDialogue,trimDialogueCache,type DialogueCache} from '../src/zero/studio/paperDialogueMovie.ts';
@@ -122,6 +122,42 @@ test('the last partial speech frame is padded once, with exact silence on either
   assert.throws(()=>voiceMouth({...pcm,length:0}));
   pcm.channels[0][0]=NaN;
   assert.throws(()=>voiceMouth(pcm));
+});
+
+test('source timing drives closures and vowels without opening silent audio or replacing its frames',()=>{
+  const pcm=sample(6*stride-137,true);
+  for(let i=stride;i<pcm.length;i++)pcm.channels[0][i]=.15*Math.sin(i/15);
+  const shapes=voiceMouth(pcm,Uint8Array.of(4,1,5,3,4,0));
+  assert.equal(shapes.length,6);
+  assert.deepEqual(shapes.map(s=>s.width),[1,1,.69,1.32,1.07,1]);
+  assert.deepEqual(shapes.map(s=>s.opening>0),[false,false,true,true,true,false]);
+  assert.throws(()=>voiceMouth(pcm,Uint8Array.of(4,0)));
+  assert.throws(()=>voiceMouth(pcm,Uint8Array.of(0,0,9,0,0,0)));
+});
+test('mouth corrections stay on the selected audio frame and invalidate only its drawing',()=>{
+  const book=voiced();
+  const original=book.lines[1].track!;
+  const keys=(b:Script)=>directScript(b).shots.map(s=>dialoguePictureKey(b,s));
+  const before=keys(book);
+  const edited=adjustTrack(adjustTrack(original,8,'round'),3,'closed');
+  assert.deepEqual(edited.tweaks,[{frame:3,pose:'closed'},{frame:8,pose:'round'}]);
+  assert.equal(edited.file,original.file);
+  assert.equal(original.tweaks,undefined);
+  book.lines[1].track=edited;
+  const shot=directScript(book).shots[1];
+  assert.deepEqual(speakingMouth(shot,lead+3),{opening:0,width:1});
+  assert.deepEqual(speakingMouth(shot,lead+8),{opening:.68,width:.6});
+  assert.deepEqual(speakingMouth(shot,lead+7),original.mouth[7]);
+  assert.deepEqual(keys(book).map((k,i)=>k===before[i]),[true,false,true]);
+  assert.throws(()=>adjustTrack(edited,-1,'closed'));
+  assert.throws(()=>adjustTrack(edited,edited.mouth.length,'wide'));
+  assert.throws(()=>adjustTrack(edited,0,'broken' as never));
+  const bad={...edited,tweaks:[...edited.tweaks!,...edited.tweaks!]};
+  book.lines[1].track=bad;
+  assert.throws(()=>directScript(book));
+  book.lines[1].track=adjustTrack(adjustTrack(edited,8,'auto'),3,'auto');
+  assert.deepEqual(keys(book),before);
+  assert.equal(book.lines[1].track.tweaks,undefined);
 });
 
 test('per-line gain preserves anti-phase stereo, the exact last sample, lead, pauses and other clips',()=>{

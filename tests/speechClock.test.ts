@@ -4,6 +4,7 @@ import { castAudioDigest, type CastTimeline } from '../lib/castTimeline.mjs';
 import { castActorTrack } from '../lib/castActorFrames.mjs';
 import { renderFilmCast } from '../lib/filmCastAudio.ts';
 import { fitVoiceAudioBuffer } from '../lib/fitVoiceAudioBuffer.ts';
+import {isolatedSpeechClock} from '../src/zero/studio/speechMatch.ts';
 import { bindSpeechClock } from '../src/zero/studio/speechClock.ts';
 import { speechCues, articulateMouth } from '../src/zero/studio/speechSpectrum.ts';
 import { encodePiperTake, readPiperTake, PIPER_ROLE_MODEL } from '../src/zero/studio/piperTake.mjs';
@@ -40,6 +41,29 @@ async function fixture(rate:number) {
   }
   return {asset,clock,mix,offset,end};
 }
+test('standalone takes retain the same midpoint clock after resampling and refuse unrelated recordings',async()=>{
+  for(const sampleRate of [22050,44100,48000]){
+    const {mix,offset,end}=await fixture(sampleRate);
+    const line=audio(1,end-offset,sampleRate);
+    line.getChannelData(0).set(mix.getChannelData(0).subarray(offset,end));
+    for(const fps of [12,24,30]){
+      const clock=isolatedSpeechClock(bytes,line,fps)!;
+      assert.equal(clock.length,Math.ceil(line.length*fps/sampleRate));
+      const markers=Uint8Array.from({length:line.length},(_,i)=>
+        (take.cues.find(([stop])=>i<Math.round(stop*sampleRate/take.sampleRate))?.[1]??0)+17);
+      const measured=speechCues(line,{playbackRate:1,durationSec:line.length/sampleRate},fps,
+        {frames:new Float32Array(clock.length).fill(1),labels:new Int16Array(clock.length)},[false],markers);
+      assert.deepEqual(Array.from(clock),measured?.map(v=>v?.code));
+      assert.deepEqual([...new Set(clock)],[0,1,5,4]);
+    }
+    assert.equal(isolatedSpeechClock(bytes.slice(0,-2),line,24),undefined);
+    assert.equal(isolatedSpeechClock(bytes,line,0),undefined);
+    assert.equal(isolatedSpeechClock(bytes,audio(2,line.length,sampleRate),24),undefined);
+    line.getChannelData(0).reverse();
+    assert.equal(isolatedSpeechClock(bytes,line,24),undefined);
+  }
+});
+
 test('the real mixer retains both silent edges on timed takes, validates the archive before decode and rejects a shifted clock',async t=>{
   const {asset}=await fixture(22050);
   const old=Object.getOwnPropertyDescriptor(globalThis,'FileReader');

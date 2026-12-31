@@ -291,7 +291,7 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
       {shoot.attached&&!film&&!active&&ready>0&&<button type="button" className={primary} disabled={editing} onClick={render}>
         {ready===plan.shots.length?'Film aus Bildspuren erstellen':'Dreh fortsetzen · '+ready+' von '+plan.shots.length+' fertig'}
       </button>}
-      {!active&&<DialogueMonitor key={index} book={book} plan={plan} index={index} disabled={disabled||dirty||Boolean(pending)} onPlay={play}/>}
+      {!active&&<DialogueMonitor key={index} book={book} plan={plan} index={index} disabled={disabled||dirty||Boolean(pending)} onPlay={play} onTrack={track=>editLine({track})}/>}
       {pristine&&plan.recordings>0&&!dirty&&<p className={text}>„Die zweite Seite“ · Drei archivierte deutsche Sprachaufnahmen mit Jaro und Ida.</p>}
       {episode&&!dirty&&!pending&&book.credits?.title!=='Das dritte Licht'&&<button type="button" className={button+' w-full text-left'} disabled={editing} onClick={()=>load('episode')}>
         <span className="block font-semibold text-[#ffc2a6]">Nachtpost · Das dritte Licht</span>
@@ -355,7 +355,7 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
           </div>
           {line.track?.draft&&<p className={text}>Synthetische Probe · eSpeak NG {drafts[line.track.draft.voice]} · {moods[line.track.draft.mood]}</p>}
           {hasRehearsalVoice&&line.track?.draft&&<button type="button" className={button+' w-full'} disabled={editing} onClick={()=>speak(index)}>Zeile neu sprechen</button>}
-          {['paper','harbour','lamp','letter','reply','run','leap'].includes(shot.camera)&&<p className={text}>
+          {['paper','harbour','lamp','letter','reply','tear','run','leap'].includes(shot.camera)&&<p className={text}>
             {shot.camera==='tear'?'Die Kamera folgt dem Blick. Beim Blinzeln löst sich eine Träne.':
               shot.camera==='reply'?'Die Kamera zeigt die zuhörende Figur.':shot.camera==='leap'||shot.camera==='run'?'Die Figur mit Kapuze übernimmt die Bewegung.':'Die Stimme kommt aus dem Off.'}
           </p>}

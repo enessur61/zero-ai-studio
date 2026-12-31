@@ -5,7 +5,7 @@ import {frameLimit,fps} from './celAnimation.ts';
 import {rate} from './celCutAudio.ts';
 import {readableLine,type ClipLine} from './celLines.ts';
 import {readSounds,type SoundCue} from './celFoley.ts';
-import {animeSounds,initialAnime,coats,hairColours,expressions,lights,mouthGuide} from './paperPerformance.ts';
+import {animeSounds,initialAnime,coats,hairColours,expressions,lights,mouthGuide,correctedGuide,readTweaks,type Tweak} from './paperPerformance.ts';
 
 export const framings={auto:'Automatisch',pair:'Beide im Bild',reverse:'Über die Schulter',close:'Nahaufnahme',
   reply:'Reaktion',tear:'Auge · Träne',harbour:'Hafen',lamp:'Signallampe',paper:'Papierkranich',letter:'Brief',run:'Anlauf · 2,5 s',leap:'Sprung · 3,5 s'};
@@ -18,7 +18,7 @@ export const breaks={4:'Kurz',8:'Normal',18:'Nachdenklich'};
 export const lead=4;
 export const invalidDialogue='Das Dialogbuch ist unvollständig oder ungültig.';
 export type Actor={name:string;voice?:Draft;look:keyof typeof portraits;coat:keyof typeof coats;hair:keyof typeof hairColours};
-export type Track={file:File;draft?:{voice:Draft;mood:keyof typeof expressions};digest:string;samples:number;mouth:ReturnType<typeof mouthGuide>};
+export type Track={file:File;clock?:Uint8Array;tweaks?:readonly Tweak[];draft?:{voice:Draft;mood:keyof typeof expressions};digest:string;samples:number;mouth:ReturnType<typeof mouthGuide>};
 export type Line={actor:0|1;text:string;camera:keyof typeof framings;mood:keyof typeof moods;pause:keyof typeof breaks;track?:Track};
 export type Credits={title:string;series:string;episode:number};
 export type Script={credits?:Credits;target?:keyof typeof lengths;rain?:boolean;cast:[Actor,Actor];lines:Line[];light:keyof typeof lights;hd:boolean;captions:boolean;sound:boolean};
@@ -104,7 +104,15 @@ export function lineFrames(text:string,samples:number,pause:number){
   if(frames>frameLimit)throw Error('Ein Satz darf mit Vorlauf und Pause höchstens zehn Sekunden dauern. Bitte teilen oder Pause verkürzen.');
   return frames;
 }
-export function voiceMouth(pcm:Pick<AudioBuffer,'sampleRate'|'length'|'numberOfChannels'|'getChannelData'>){
+export function adjustTrack(track:Track,frame:number,pose:Tweak['pose']|'auto'):Track{
+  const {tweaks=[],...rest}=track;
+  if(!Number.isSafeInteger(frame)||frame<0||frame>=track.mouth.length)throw Error(invalidDialogue);
+  const updated=tweaks.filter(t=>t.frame!==frame);
+  if(pose!=='auto')updated.push({frame,pose});
+  if(!updated.length)return rest;
+  return {...rest,tweaks:readTweaks(updated.sort((a,b)=>a.frame-b.frame),track.mouth.length)};
+}
+export function voiceMouth(pcm:Pick<AudioBuffer,'sampleRate'|'length'|'numberOfChannels'|'getChannelData'>,clock?:Uint8Array){
   const per=rate/fps,frames=Math.ceil(pcm.length/per);
   if(frames<1||frames>frameLimit||pcm.sampleRate!==rate||![1,2].includes(pcm.numberOfChannels))throw Error(invalidDialogue);
   const padded=Array.from({length:pcm.numberOfChannels},(_,c)=>{
@@ -112,7 +120,7 @@ export function voiceMouth(pcm:Pick<AudioBuffer,'sampleRate'|'length'|'numberOfC
     if(a.length!==pcm.length)throw Error(invalidDialogue);
     const out=new Float32Array(frames*per);out.set(a);return out;
   });
-  return mouthGuide({sampleRate:rate,length:frames*per,numberOfChannels:padded.length,getChannelData:i=>padded[i]},frames);
+  return mouthGuide({sampleRate:rate,length:frames*per,numberOfChannels:padded.length,getChannelData:i=>padded[i]},frames,clock);
 }
 export type Shot={
   index:number;start:number;frames:number;lead:number;pause:number;actor:0|1;camera:Exclude<Line['camera'],'auto'>;
@@ -198,7 +206,7 @@ export function directScript(s:Script){
     const framing=camera!=='auto'?camera:index===0&&s.lines.length>1?'pair':
       index===s.lines.length-1||index%3===2||mood==='startled'?'close':'reverse';
     return {index,start,frames,lead,pause,actor,mood,line,camera:framing,
-      sounds:[],mouth:track?.mouth};
+      sounds:[],mouth:track?correctedGuide(track.mouth,track.tweaks):undefined};
   });
   const minimum=at;
   fitShots(shots,minimum,(s.target??0)*fps);
