@@ -5,8 +5,8 @@ import {fps} from '../studio/celAnimation.ts';
 import type {CutClip} from '../studio/celCut.ts';
 import {dialogueSrt} from '../studio/celLines.ts';
 import {coats,hairColours,lights} from '../studio/paperPerformance.ts';
-import {breaks,directScript,drafts,rehearsalVoice,lengths,locations,exampleText,framings,lineText,moods,portraits,scriptFromText,
-  type Actor,type Line,type Script} from '../studio/paperDialogue.ts';
+import {attachDialogueTrack,breaks,directScript,drafts,rehearsalVoice,lengths,locations,exampleText,framings,
+  lineRecordingLimit,lineRecordings,lineText,moods,portraits,scriptFromText,type Actor,type Line,type Script,type Track} from '../studio/paperDialogue.ts';
 import {dialogueRecording,hasDialogueExample,loadDialogue,openDialogueExample,saveDialogue} from '../studio/paperDialogueProject.ts';
 import {renderDialogue,trimDialogueCache,type DialogueCache} from '../studio/paperDialogueMovie.ts';
 import {hasRehearsalVoice,rehearse} from '../studio/paperDialogueVoice.ts';
@@ -48,6 +48,49 @@ function Select<T extends string>({label,options,value,choose,disabled}:{label:s
       {(Object.keys(options) as T[]).map(k=><option key={k} value={k}>{options[k]}</option>)}
     </select>
   </label>;
+}
+
+function DialogueRecordings({book,index,disabled,add,activate,remove}:{
+  book:Script;index:number;disabled:boolean;add:(file:File)=>void;activate:(track?:Track)=>void;remove:(track:Track)=>void;
+}){
+  const [audition,choose]=useState<string>();
+  const line=book.lines[index];
+  const takes=lineRecordings(line);
+  const selected=takes.find(take=>take.digest===audition)??takes[0];
+  const active=selected!==undefined&&selected===line.track;
+  const check=useMemo(()=>{
+    if(!selected||active)return;
+    try{
+      const lines=book.lines.slice();
+      lines[index]=attachDialogueTrack(lines[index],selected,true);
+      const plan=directScript({...book,lines});
+      return {duration:'Einstellung '+seconds(plan.shots[index].frames)+' · Dialog '+seconds(plan.frames)};
+    }catch(error){return {error:message(error)};}
+  },[book,index,selected,active]);
+  return <section aria-label="Sprachaufnahmen vergleichen" className="space-y-2 border-t border-white/10 pt-3">
+    {selected&&<>
+      <label className={'block '+text}>Aufnahme anhören
+        <select className={select} disabled={disabled} value={selected.digest} onChange={event=>choose(event.target.value)}>
+          {takes.map((take,position)=><option key={take.digest} value={take.digest}>
+            {take===line.track?'Im Schnitt':'Alternative '+(position+Number(!line.track))}
+            {take.draft?' · Sprechprobe':' · Eigene Stimme'} · {amount(take.samples/rate)} s
+          </option>)}
+        </select>
+      </label>
+      {!disabled&&<VoicePreview key={selected.digest} file={selected.file} label={active?'Aufnahme im Schnitt':'Alternative Sprachaufnahme'}/>}
+      {check&&<p role="status" className={text+(check.error?' text-amber-100':'')}>{check.error??check.duration}</p>}
+      {active?<button type="button" className={button+' w-full'} disabled={disabled} onClick={()=>activate()}>
+        Zeile stumm schalten
+      </button>:<div className="grid grid-cols-2 gap-2">
+        <button type="button" className={button+' text-[#ffc2a6]'} disabled={disabled||Boolean(check?.error)} onClick={()=>activate(selected)}>Im Schnitt verwenden</button>
+        <button type="button" className={button} disabled={disabled} onClick={()=>remove(selected)}>Alternative entfernen</button>
+      </div>}
+    </>}
+    <FileButton label={takes.length?'Weitere Aufnahme hinzufügen':'Stimme für diese Zeile wählen'} disabled={disabled||takes.length>=lineRecordingLimit} audio choose={add}/>
+    <p className={text}>{takes.length>=lineRecordingLimit
+      ? 'Drei Aufnahmen gespeichert. Für einen weiteren Versuch kannst du eine Alternative entfernen.'
+      : 'WAV oder M4A unter 8 MB. Nur die aktive Aufnahme steuert Stimme und Mundbewegungen im Schnitt.'}</p>
+  </section>;
 }
 
 function MemoInput({book,disabled,read}:{book:Script;disabled:boolean;read:(f:File,s:Selection,p:Separation)=>void}){
@@ -184,7 +227,7 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
     warn('');info('');setPage(next);
     requestAnimationFrame(()=>panel.current?.scrollIntoView({block:'start'}));
   }
-  function update(next:Script,i=index,original=false,rest=others){
+  function update(next:Script,i=index,original=false,rest=others,preserveFilm=false){
     try{
       if(rest.length)orderedEpisodes({book:next,others:rest});
       const checked=trimDialogueCache(next,cache.current);
@@ -192,13 +235,18 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
       opened(true);setOthers(rest);setCollectionFile(undefined);
       setReady(checked.ready);
       setBook(next);setRaw(lineText(next));selectLine(i);setPristine(original);
-      setPending(undefined);setBackup(undefined);setFilm(undefined);info('');warn('');onCut(undefined);
+      setPending(undefined);setBackup(undefined);info('');warn('');
+      if(!preserveFilm){setFilm(undefined);onCut(undefined);}
       return true;
     }catch(e){warn(message(e));return false;}
   }
   function editLine(patch:Partial<Line>){
-    const lines=book.lines.slice();lines[index]={...line,...patch};
-    return update({...book,lines});
+    return replaceLine({...line,...patch});
+  }
+  function replaceLine(next:Line,preserveFilm=false){
+    const lines=book.lines.slice();
+    lines[index]=next;
+    return update({...book,lines},index,false,others,preserveFilm);
   }
   function changeActor(slot:number,patch:Partial<Actor>){
     const cast:Script['cast']=[...book.cast];cast[slot]={...cast[slot],...patch};
@@ -208,7 +256,8 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
     if(locked)return;
     try{
       const next=scriptFromText(raw,book);
-      const lost=plan.recordings-directScript(next).recordings;
+      const count=(current:Script)=>current.lines.reduce((sum,line)=>sum+lineRecordings(line).length,0);
+      const lost=count(book)-count(next);
       warn('');info('');
       if(!pristine&&lost>0){
         setPending({book:next,question:'Durch die Textänderung entfallen '+lost+' bisherige Sprachaufnahmen. Unveränderte Zeilen behalten ihre Aufnahme.'});
@@ -281,8 +330,8 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
     void run('Sprachmemo prüfen',async(signal,progress)=>{
       const result=await planMemo(book,file,selection,separation,signal,progress);
       signal.throwIfAborted();
-      const replaced=result.replaced===1?'Eine bestehende Aufnahme wird ersetzt.':
-        result.replaced?result.replaced+' bestehende Aufnahmen werden ersetzt.':'';
+      const replaced=result.replaced===1?'Die frühere Aufnahme bleibt als Alternative verfügbar.':
+        result.replaced?result.replaced+' bisherige Aufnahmen bleiben als Alternativen verfügbar.':'';
       setPending({...result,question:result.parts.length+' Abschnitte den gewählten Zeilen zuordnen? '+replaced});
     });
   }
@@ -290,8 +339,27 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
     void run('Aufnahme und Mundbewegungen prüfen',async signal=>{
       const track=await dialogueRecording(file,signal);
       signal.throwIfAborted();
-      if(editLine({track}))info('Aufnahme mit Zeile '+(index+1)+' verbunden.');
+      const first=lineRecordings(line).length===0;
+      if(replaceLine(attachDialogueTrack(line,track,first),!first)){
+        info(first?'Aufnahme im Schnitt aktiv.':'Alternative gespeichert. Du kannst sie anhören und im Schnitt verwenden.');
+      }
     });
+  }
+  function useRecording(track?:Track){
+    if(editing)return;
+    try{
+      if(replaceLine(attachDialogueTrack(line,track,true))){
+        info(track?'Aufnahme im Schnitt aktiv.':'Zeile stumm. Die Aufnahme bleibt als Alternative verfügbar.');
+      }
+    }catch(error){warn(message(error));}
+  }
+  function removeRecording(track:Track){
+    if(editing)return;
+    const next={...line};
+    const remaining=line.alternatives?.filter(take=>take.digest!==track.digest);
+    if(remaining?.length)next.alternatives=remaining;
+    else delete next.alternatives;
+    if(replaceLine(next,true))info('Alternative aus der offenen Fassung entfernt.');
   }
   function speak(only?:number){
     void run('Deutsche Sprechprobe vorbereiten',async(signal,progress)=>{
@@ -450,9 +518,8 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
               shot.camera==='tear'?'Die Kamera folgt dem Blick. Beim Blinzeln löst sich eine Träne.':
               shot.camera==='reply'?'Die Kamera zeigt die zuhörende Figur.':shot.camera==='leap'||shot.camera==='run'?'Die Figur mit Kapuze übernimmt die Bewegung.':'Die Stimme kommt aus dem Off.'}
           </p>}
-          <FileButton label={line.track?'Stimme dieser Zeile wechseln':'Stimme für diese Zeile wählen'} disabled={editing} audio choose={voice}/>
-          {line.track&&<button type="button" className={button+' w-full'} disabled={editing} onClick={()=>editLine({track:undefined})}>Stimme dieser Zeile entfernen</button>}
-          <p className={text}>WAV oder M4A unter 8 MB. Der Ton steuert die Mundbewegung. Ohne Aufnahme bleibt die Zeile ungesprochen.</p>
+          <DialogueRecordings key={JSON.stringify([index,line.actor,line.text])} book={book} index={index} disabled={editing}
+            add={voice} activate={useRecording} remove={removeRecording}/>
         </section>
         <details className="rounded-xl border border-white/10 px-3">
           <summary className="min-h-11 cursor-pointer py-3 font-semibold text-white">Figuren gestalten</summary>

@@ -1,7 +1,7 @@
 import {bookLimit,bookUnavailable,checkEntry,readEdition,type Edition,type FilmBooks} from '../memory/filmBooks.ts';
 import {openPackage,type CelPackage} from './celPackage.ts';
 import {directScript,scriptFromText,type Script} from './paperDialogue.ts';
-import {loadDialogue,saveDialogue} from './paperDialogueProject.ts';
+import {isDialogueVersion,loadDialogue,saveDialogue} from './paperDialogueProject.ts';
 import {loadSeries,saveSeries,type Collection} from './paperSeries.ts';
 
 type Progress=(v:number,label:string)=>void;
@@ -38,7 +38,7 @@ async function inspectProject(file:File,signal:AbortSignal,progress?:Progress,ex
   if(file.size>bookLimit)throw Error('Die Projektdatei ist größer als 500 MiB.');
   const info=await openPackage([file],300000,bookLimit,signal,true);
   const version=info?.manifest?.version;
-  if(!info||version!=='ZERO-Serie-1'&&version!=='ZERO-Dialog-1')throw Error('Wähle ein Dialogbuch oder eine Serienmappe von ZERO.');
+  if(!info||version!=='ZERO-Serie-1'&&!isDialogueVersion(version))throw Error('Wähle ein Dialogbuch oder eine Serienmappe von ZERO.');
   const kind:Edition['kind']=version==='ZERO-Serie-1'?'series':'dialog';
   if(expected&&(info.id!==expected.id||file.size!==expected.size||expected.kind!==kind))throw Error(bookUnavailable);
   const data:Collection=kind==='series'?await loadSeries(file,signal,progress):

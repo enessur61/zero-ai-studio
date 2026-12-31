@@ -417,6 +417,8 @@ AUTO prüft lokale Stimmen und freigegebene Mehrstimmenwege. Es wählt nur eine 
 
 Gespeicherte Takes sind an Text, Stimme und Rolle gebunden. Beim Fortsetzen prüft ZERO die Aufnahme und verwendet passende Archivdaten erneut.
 
+Im lokalen Dialogeditor bleiben bis zu drei Sprachaufnahmen pro Zeile gespeichert. Dialogbücher, Serienmappen und Gerätefassungen enthalten die Aufnahmen im Original. [Dialogarchiv](../../src/zero/studio/paperDialogueProject.ts)
+
 **Grenze** · Gilt für erfolgreich gespeicherte Aufnahmen innerhalb der Projektgrenzen. Ein abgelehnter Speichervorgang erzeugt keine Garantie.
 
 **Code** · [`server/localCastArchive.ts L53–91`](../../server/localCastArchive.ts#L53-L91) · [`lib/localCastProduction.ts L27–62`](../../lib/localCastProduction.ts#L27-L62) · [`server.ts L3193–3207`](../../server.ts#L3193-L3207) · [`lib/voiceCheckpoint.ts L46–72`](../../lib/voiceCheckpoint.ts#L46-L72)
@@ -454,6 +456,8 @@ Die Stimme steuert die Mundöffnung der sichtbaren Figur. Bei unklarer Zuordnung
 **Teilweise** · [Vorgabe in Zeile 66](../../ZERO_MASTER_PLAN.md#L66)
 
 ZERO verteilt geschätzte Mundformen über die gemessenen Sprechzeiten der jeweiligen Rolle. Stille stoppt den Fortschritt.
+
+Die gewählte Aufnahme bestimmt die Mundbewegung der Dialogzeile. Individuelle Bildkorrekturen wandern beim Wechsel mit der jeweiligen Aufnahme ins Archiv. [Dialogplanung](../../src/zero/studio/paperDialogue.ts)
 
 **Noch offen** · Der Text liefert Schätzwerte. Exakte Lautgrenzen und die sichtbare Synchronität im fertigen Bild sind offen.
 
@@ -1077,6 +1081,8 @@ Technische Bildproben melden strukturarme Frames. Rollenkennungen und Gestaltung
 
 Der Export prüft Rollen und Aufnahme vor der Animation. Bewegungsdaten verwenden nur die Sprechzeiten der zugeordneten Figur.
 
+Vor dem Einsatz einer alternativen Aufnahme prüft der Dialogeditor deren Dauer mit der gewählten Kamera und der Gesamtlaufzeit. Die Aufnahme lässt sich vorher vollständig anhören. [Dialogeditor](../../src/zero/workspace/AnimeDialoguePanel.tsx)
+
 **Noch offen** · Für fertige Bilder fehlt die unabhängige Prüfung, ob eine konkrete Mundform tatsächlich zum gesprochenen Laut passt.
 
 **Code** · [`lib/castTimeline.mjs L49–94`](../../lib/castTimeline.mjs#L49-L94) · [`lib/castActorFrames.mjs L16–68`](../../lib/castActorFrames.mjs#L16-L68) · [`lib/dialogueVisemes.ts L57–110`](../../lib/dialogueVisemes.ts#L57-L110) · [`lib/localVideoCompositor.ts L797–826`](../../lib/localVideoCompositor.ts#L797-L826)
@@ -1112,6 +1118,8 @@ Ungültige Manifeste, beschädigte Datenblöcke, fehlende Samples und unvollstä
 **Teilweise** · [Vorgabe in Zeile 173](../../ZERO_MASTER_PLAN.md#L173)
 
 Ein betroffener Clip kann aus dem bestätigten Originalergebnis repariert werden. Szenenkorrekturen bekommen eine eigene Version.
+
+Beim Wechsel einer Sprachaufnahme verwendet der Dialogeditor vorhandene, weiterhin passende Bildspuren wieder. Der Test wechselt die Stimme einer Zeile und prüft, dass die zweite Einstellung aus dem Cache erhalten bleibt. [Dialogtests](../../tests/paperDialogue.test.ts)
 
 **Noch offen** · Für beliebige Fehlerarten fehlt eine durchgängig gezielte Wiederherstellung. Unklare Fälle bleiben gesperrt.
 

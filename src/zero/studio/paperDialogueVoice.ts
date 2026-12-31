@@ -1,6 +1,6 @@
 import {readLocalVoice} from '../../../lib/localVoiceWav.ts';
 import type {NarratorDirection} from '../../../lib/narratorDirection.ts';
-import {directScript,rehearsalVoice,type Script,type Shot,type Track} from './paperDialogue.ts';
+import {attachDialogueTrack,directScript,rehearsalVoice,type Script,type Shot,type Track} from './paperDialogue.ts';
 import {dialogueRecording} from './paperDialogueProject.ts';
 
 declare const __ZERO_REHEARSAL_VOICE__:string|null;
@@ -44,7 +44,7 @@ export async function voiceLines(book:Script,only:number|undefined,signal:AbortS
       const track=completed.get(key)??await speak(turn);
       signal.throwIfAborted();
       completed.set(key,track);
-      next.lines[turn.index]={...line,track:{...track,draft:{voice:turn.voice,mood:turn.mood}}};
+      next.lines[turn.index]=attachDialogueTrack(line,{...track,draft:{voice:turn.voice,mood:turn.mood}},true);
       directScript(next);
     }catch(error){
       signal.throwIfAborted();

@@ -1,7 +1,7 @@
 import {audioBufferToWavBytes} from '../../../lib/localAudioSynth.ts';
 import {MAX_SPOKEN_FRAME_SECONDS} from '../evolution/exportReadiness.ts';
 import {decodeCutVoice,rate} from './celCutAudio.ts';
-import {directScript,lineFrames,type Script} from './paperDialogue.ts';
+import {attachDialogueTrack,directScript,lineFrames,type Script} from './paperDialogue.ts';
 import {dialogueRecording} from './paperDialogueProject.ts';
 
 export const pauses={450:'0,45 Sekunden',700:'0,7 Sekunden',1000:'1 Sekunde',1500:'1,5 Sekunden'};
@@ -89,7 +89,7 @@ export async function planMemo(book:Script,file:File,selection:Selection,separat
     const track=await dialogueRecording(new File([data],'Satz.wav',{type:'audio/wav'}),signal);
     if(track.samples!==end-start)throw Error(bad);
     if(line.track)replaced++;
-    lines[index]={...line,track};
+    lines[index]=attachDialogueTrack(line,track,true);
     parts.push({index,start,end});
   }
   signal.throwIfAborted();

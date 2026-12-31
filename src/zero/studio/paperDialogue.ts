@@ -20,7 +20,29 @@ export const lead=4;
 export const invalidDialogue='Das Dialogbuch ist unvollständig oder ungültig.';
 export type Actor={name:string;voice?:Draft;look:keyof typeof portraits;coat:keyof typeof coats;hair:keyof typeof hairColours};
 export type Track={file:File;clock?:Uint8Array;tweaks?:readonly Tweak[];draft?:{voice:Draft;mood:keyof typeof expressions};digest:string;samples:number;mouth:ReturnType<typeof mouthGuide>};
-export type Line={actor:0|1;text:string;camera:keyof typeof framings;mood:keyof typeof moods;pause:keyof typeof breaks;track?:Track};
+export type Line={actor:0|1;text:string;camera:keyof typeof framings;mood:keyof typeof moods;pause:keyof typeof breaks;track?:Track;alternatives?:Track[]};
+export const lineRecordingLimit=3;
+export const lineRecordings=(line:Line)=>[...(line.track?[line.track]:[]),...(line.alternatives??[])];
+
+export function attachDialogueTrack(line:Line,track:Track|undefined,activate:boolean):Line{
+  const recordings=lineRecordings(line);
+  if(!activate&&track&&recordings.some(item=>item.digest===track.digest)){
+    throw Error('Diese Aufnahme ist bereits an der Zeile gespeichert.');
+  }
+  const selected=activate&&track?recordings.find(item=>item.digest===track.digest)??track:
+    activate?undefined:line.track;
+  const retained=recordings.filter(item=>item.digest!==selected?.digest);
+  if(!activate&&track)retained.push(track);
+  if(retained.length+Number(Boolean(selected))>lineRecordingLimit){
+    throw Error('Diese Zeile enthält bereits drei Aufnahmen. Entferne eine Alternative oder speichere eine neue Fassung.');
+  }
+  const next={...line};
+  if(selected)next.track=selected;
+  else delete next.track;
+  if(retained.length)next.alternatives=retained;
+  else delete next.alternatives;
+  return next;
+}
 export type Credits={title:string;series:string;episode:number;season?:number};
 export type Script={setting?:keyof typeof locations;credits?:Credits;target?:keyof typeof lengths;rain?:boolean;cast:[Actor,Actor];lines:Line[];light:keyof typeof lights;hd:boolean;captions:boolean;sound:boolean};
 export const exampleText='Jaro: Bitte, lass das Licht noch an.\nIda: Wie lange denn?\nJaro: Eine Minute. Ich hab es gleich.';
@@ -198,12 +220,18 @@ export function directScript(s:Script){
   const shots=Array.from(s.lines,(l,index):Shot=>{
     const {actor,text,camera,pause}=lineSettings(l);
     const mood=moodFor(l),track=l.track;
-    if(track){
-      if(!(track.file instanceof File)||track.file.size<44||!Number.isSafeInteger(track.samples)||track.samples<1||
-        !/^[a-f0-9]{64}$/.test(track.digest)||track.mouth.length!==Math.ceil(track.samples/(rate/fps)))throw Error(invalidDialogue);
-      draftFields(track.draft);
-      bytes+=track.file.size;recordings++;
+    if(l.alternatives!==undefined&&!Array.isArray(l.alternatives))throw Error(invalidDialogue);
+    const takes=lineRecordings(l);
+    if(takes.length>lineRecordingLimit||new Set(takes.map(take=>take?.digest)).size!==takes.length)throw Error(invalidDialogue);
+    for(const take of takes){
+      if(!(take?.file instanceof File)||take.file.size<44||take.file.size>=8_000_000||
+        !Number.isSafeInteger(take.samples)||take.samples<1||take.samples>frameLimit*(rate/fps)||
+        !/^[a-f0-9]{64}$/.test(take.digest)||!Array.isArray(take.mouth)||
+        take.mouth.length!==Math.ceil(take.samples/(rate/fps)))throw Error(invalidDialogue);
+      draftFields(take.draft);
+      bytes+=take.file.size;
     }
+    if(track)recordings++;
     const min=lineFrames(text,track?.samples??0,pause);
     const frames=camera==='run'?60:camera==='leap'?84:camera==='offer'||camera==='fold'||camera==='note'?Math.max(48,min):min;
     if(min>frames)throw Error('Zeile '+(index+1)+' ist zu lang für '+framings[camera]+'. Wähle einen kürzeren Satz oder eine andere Kamera.');

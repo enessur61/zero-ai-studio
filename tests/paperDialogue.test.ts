@@ -1,14 +1,15 @@
-import {test} from 'node:test';
+import {test,type TestContext} from 'node:test';
 import {importEditions,newProduction,openEdition,readProjectFile,rememberEdition,verifiedEdition,type Opening} from '../src/zero/studio/paperProjects.ts';
 import {asCatalog,bookLimit,checkEntry,readEdition,type Edition,type FilmBooks} from '../src/zero/memory/filmBooks.ts';
 import assert from 'node:assert/strict';
-import {adjustTrack,directScript,dialoguePictureKey,exampleText,lead,lineFrames,lineText,scriptFromText,voiceMouth,
+import {adjustTrack,attachDialogueTrack,directScript,dialoguePictureKey,exampleText,lead,lineFrames,lineText,scriptFromText,voiceMouth,
   type Script,type Track} from '../src/zero/studio/paperDialogue.ts';
-import {loadDialogue,saveDialogue} from '../src/zero/studio/paperDialogueProject.ts';
+import {dialogueRecording,loadDialogue,saveDialogue} from '../src/zero/studio/paperDialogueProject.ts';
+import {audioBufferToWavBytes} from '../lib/localAudioSynth.ts';
 import {renderDialogue,trimDialogueCache,type DialogueCache} from '../src/zero/studio/paperDialogueMovie.ts';
 import {framing,performance as pose,speakingMouth} from '../src/zero/studio/paper/conversation.mjs';
 import {castChanges,continueSeries,loadSeries,matchCast,orderedEpisodes,openEpisode,saveSeries} from '../src/zero/studio/paperSeries.ts';
-import {makePackage} from '../src/zero/studio/celPackage.ts';
+import {makePackage,openPackage} from '../src/zero/studio/celPackage.ts';
 import {makeDrawnShot} from '../src/zero/studio/celMovie.ts';
 import {checkLines,clipVoices,dialogueSrt,placeLine} from '../src/zero/studio/celLines.ts';
 import {voiceLines,turnPlan} from '../src/zero/studio/paperDialogueVoice.ts';
@@ -609,6 +610,157 @@ function shelfFixture(){
   };
   return {shelf,records};
 }
+
+async function recordingFixture(samples:number,period:number){
+  const pcm=sample(samples,false);
+  for(let i=0;i<samples;i++)pcm.channels[0][i]=.18*Math.sin(i/period);
+  const file=new File([audioBufferToWavBytes(pcm)],'Aufnahme.wav',{type:'audio/wav'});
+  return dialogueRecording(file,signal);
+}
+
+// Node lacks Web Audio. MediaBunny still decodes the real 48 kHz PCM bytes.
+// Provide the buffer methods used to copy those samples, with no resampling.
+function pcmContext(t:TestContext){
+  class PcmBuffer {
+    readonly numberOfChannels:number;
+    readonly length:number;
+    readonly sampleRate:number;
+    readonly data:Float32Array[];
+    constructor({numberOfChannels,length,sampleRate}:AudioBufferOptions){
+      this.numberOfChannels=numberOfChannels??1;
+      this.length=length;
+      this.sampleRate=sampleRate;
+      this.data=Array.from({length:this.numberOfChannels},()=>new Float32Array(length));
+    }
+    getChannelData(index:number){return this.data[index];}
+    copyToChannel(source:Float32Array,index:number){this.data[index].set(source);}
+  }
+  const overrides={
+    AudioBuffer:PcmBuffer,
+    OfflineAudioContext:class{
+      createBuffer(numberOfChannels:number,length:number,sampleRate:number){
+        return new PcmBuffer({numberOfChannels,length,sampleRate});
+      }
+    },
+  };
+  for(const [key,value] of Object.entries(overrides)){
+    const previous=Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{value,configurable:true});
+    t.after(()=>{
+      if(previous)Object.defineProperty(globalThis,key,previous);
+      else Reflect.deleteProperty(globalThis,key);
+    });
+  }
+}
+
+test('alternative takes retain their original audio and the active take controls only its own shot',async t=>{
+  pcmContext(t);
+  const a=await recordingFixture(rate/2,11),b=await recordingFixture(rate,19),c=await recordingFixture(rate*3,23);
+  const book=scriptFromText('Ari: Wo?\nTom: Hier!');
+  book.lines[0]={...book.lines[0],track:a};
+  book.lines[1]={...book.lines[1],track:a};
+  const baseline=book.lines[0];
+  const cached=trimDialogueCache(book,new Map());
+  const withSpare=attachDialogueTrack(baseline,b,false);
+  assert.equal(withSpare.track,a);
+  assert.throws(()=>attachDialogueTrack(withSpare,b,false),/bereits an der Zeile/);
+  const compared={...book,lines:[withSpare,book.lines[1]]};
+  assert.deepEqual(trimDialogueCache(compared,new Map()).keys,cached.keys);
+  const selected=attachDialogueTrack(withSpare,b,true);
+  assert.deepEqual(selected.alternatives,[a]);
+  const changed={...book,lines:[selected,book.lines[1]]};
+  const newPlan=directScript(changed);
+  assert.equal(newPlan.shots[0].line.file,b.file);
+  assert.equal(newPlan.shots[1].line.file,a.file);
+  assert.notDeepEqual(newPlan.shots[0].mouth,directScript(book).shots[0].mouth);
+  const cache:DialogueCache=new Map(cached.keys.map((key,i)=>[key,{file:new File(['test'],'shot.mp4'),
+    frames:cached.shots[i].frames,width:1280,height:720,setup:'test'}]));
+  const rechecked=trimDialogueCache(changed,cache);
+  assert.equal(rechecked.ready,1);
+  assert.ok(cache.has(cached.keys[1]));
+  assert.deepEqual(attachDialogueTrack(attachDialogueTrack(selected,undefined,true),b,true),selected);
+  const full=attachDialogueTrack(selected,c,false);
+  assert.throws(()=>attachDialogueTrack(full,{...c,digest:'c'.repeat(64)},false),/drei Aufnahmen/);
+  assert.equal(book.lines[0],baseline);
+  const reordered=scriptFromText('Tom: Hier!\nAri: Wo?',changed);
+  assert.equal(reordered.lines[1].alternatives?.[0],a);
+  assert.equal(scriptFromText('Ari: Woanders?',changed).lines[0].alternatives,undefined);
+  const timed={...changed,lines:[{...full,camera:'run' as const},changed.lines[1]]};
+  timed.cast=[timed.cast[0],{...timed.cast[1],look:'hood'}];
+  assert.doesNotThrow(()=>directScript(timed));
+  assert.throws(()=>directScript({...timed,lines:[attachDialogueTrack(timed.lines[0],c,true),timed.lines[1]]}),/zu lang/);
+});
+
+test('dialogue books and series restore every take without altering prior saved editions',async t=>{
+  pcmContext(t);
+  const a=await recordingFixture(rate/2,11),b=await recordingFixture(rate,19);
+  const first=newProduction(starting);
+  first.lines[0].track=a;
+  first.lines[1].track=a;
+  const {shelf,records}=shelfFixture();
+  const before=await rememberEdition(shelf,{book:first,others:[]},signal);
+  const asFile=(blob:Blob)=>new File([blob],'Dialog.zero');
+  const original=records.get(before.entry.id)!.blob;
+  const old=await openPackage([asFile(original)],300000,10_000_000,signal,true);
+  assert.equal(old?.manifest.version,'ZERO-Dialog-1');
+  assert.equal(old?.media.size,a.file.size);
+  const book={...first,lines:[attachDialogueTrack(first.lines[0],b,false),first.lines[1]]};
+  const saved=await rememberEdition(shelf,{book,others:[]},signal);
+  assert.notEqual(saved.entry.id,before.entry.id);
+  assert.equal(records.size,2);
+  assert.equal(records.get(before.entry.id)!.blob,original);
+  const recovered=await openEdition(shelf,saved.entry,signal);
+  const loaded=recovered.book.lines[0];
+  assert.equal(loaded.track?.digest,a.digest);
+  assert.equal(loaded.alternatives?.[0].digest,b.digest);
+  assert.deepEqual(await loaded.alternatives?.[0].file.arrayBuffer(),await b.file.arrayBuffer());
+  const newFile=asFile(records.get(saved.entry.id)!.blob);
+  const parts=(await openPackage([newFile],300000,10_000_000,signal,true))!;
+  assert.equal(parts.manifest.version,'ZERO-Dialog-2');
+  assert.equal(parts.media.size,a.file.size+b.file.size);
+  assert.equal((await saveDialogue(recovered.book,signal)).id,saved.entry.id);
+  const invalid=new Uint8Array(await newFile.arrayBuffer());
+  invalid[invalid.length-2]^=127;
+  await assert.rejects(loadDialogue(asFile(new Blob([invalid])),signal));
+  await assert.rejects(loadDialogue(asFile(newFile.slice(0,-10)),signal));
+  for(const manifest of [
+    {...parts.manifest,version:'ZERO-Dialog-1'},
+    {...parts.manifest,lines:[{...parts.manifest.lines[0],alternatives:[parts.manifest.lines[0].audio]},parts.manifest.lines[1]]},
+  ]){
+    const forged=await makePackage('Dialog',manifest,[parts.media],300000,signal);
+    await assert.rejects(loadDialogue(asFile(forged.blob),signal));
+  }
+  const episode=continueSeries({book,others:[]},'Der zweite Schlüssel','Ari: Komm.\nTom: Ja.',false);
+  const series=await saveSeries(episode,signal);
+  const loadedSeries=await readProjectFile(asFile(series.blob),signal);
+  assert.equal(loadedSeries.others[0].lines[0].alternatives?.[0].digest,b.digest);
+  assert.equal(loadedSeries.book.lines[0].track,undefined);
+});
+
+test('assigning a memo keeps each previous take, and a full line leaves the entire book untouched',async t=>{
+  pcmContext(t);
+  const first=newProduction(starting);
+  const a=await recordingFixture(rate/2,11),b=await recordingFixture(rate,19);
+  first.lines[0].track=a;
+  first.lines[1].track=b;
+  const pcm=sample(rate*3,false);
+  for(let i=rate/4;i<rate*3/4;i++)pcm.channels[0][i]=.18*Math.sin(i/11);
+  for(let i=rate*2;i<rate*5/2;i++)pcm.channels[0][i]=.18*Math.sin(i/23);
+  const memo=new File([audioBufferToWavBytes(pcm)],'Sprachmemo.wav',{type:'audio/wav'});
+  const result=await planMemo(first,memo,'both',700,signal,()=>{});
+  assert.equal(result.replaced,2);
+  for(const [index,original] of [a,b].entries()){
+    assert.equal(first.lines[index].track,original);
+    assert.notEqual(result.book.lines[index].track?.digest,original.digest);
+    assert.deepEqual(result.book.lines[index].alternatives,[original]);
+  }
+  const c=await recordingFixture(rate*3,23);
+  const full={...first,lines:[first.lines[0],{...first.lines[1],alternatives:[a,c]}]};
+  await assert.rejects(planMemo(full,memo,'both',700,signal,()=>{}),/drei Aufnahmen/);
+  assert.equal(full.lines[0].track,a);
+  assert.equal(full.lines[1].track,b);
+  assert.deepEqual(full.lines[1].alternatives,[a,c]);
+});
 test('new projects start with original roles, validated credits and a clean first episode',()=>{
   const book=newProduction(starting);
   assert.deepEqual(book.credits,{title:'Der Schlüssel',series:'Stadt aus Sand',season:1,episode:1});
