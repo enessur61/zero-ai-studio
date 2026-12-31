@@ -1,9 +1,10 @@
 import {useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
-import {Archive,BookOpen,ChevronLeft,Download,FolderOpen,Plus,Trash2} from 'lucide-react';
+import {Archive,BookOpen,ChevronLeft,Download,FolderOpen,Import,Plus,Trash2} from 'lucide-react';
 import {filmBooks,type Catalog,type Edition} from '../memory/filmBooks.ts';
 import {locations} from '../studio/paperDialogue.ts';
 import {lights} from '../studio/paperPerformance.ts';
-import {newProduction,openEdition,readProjectFile,rememberEdition,verifiedEdition,type Opening} from '../studio/paperProjects.ts';
+import {importEditions,newProduction,openEdition,readProjectFile,rememberEdition,verifiedEdition,
+  type Opening,type TransferReport} from '../studio/paperProjects.ts';
 import type {Collection} from '../studio/paperSeries.ts';
 
 export type ProjectPage='new'|'saved'|'edit';
@@ -28,6 +29,7 @@ function reason(error:unknown){
 export function FilmProjects({page,change,collection,current,disabled,run,choose,download,example,children}:Props){
   const shelf=useMemo(()=>filmBooks(),[]);
   const [catalog,show]=useState<Catalog>();
+  const [transfer,receipt]=useState<TransferReport>();
   const [deleting,confirm]=useState<Edition>();
   const [draft,setDraft]=useState<Opening>(initial);
   const [error,warn]=useState('');
@@ -51,7 +53,7 @@ export function FilmProjects({page,change,collection,current,disabled,run,choose
     }
     return [...roles.values()];
   },[draft.raw]);
-  useEffect(()=>{confirm(undefined);warn('');prepare(undefined);},[page,collection.book]);
+  useEffect(()=>{confirm(undefined);warn('');prepare(undefined);receipt(undefined);},[page,collection.book]);
   useEffect(()=>{
     // A cancelled replacement keeps the pending text available under New.
     if(proposed.current===collection.book){proposed.current=null;setDraft(initial);}
@@ -83,10 +85,23 @@ export function FilmProjects({page,change,collection,current,disabled,run,choose
     catch(e){warn(reason(e));}
   }
   function list(){
-    show(undefined);confirm(undefined);prepare(undefined);change('saved');
+    show(undefined);confirm(undefined);prepare(undefined);receipt(undefined);change('saved');
     work('Projektliste öffnen',async signal=>{
       const next=await shelf.list();
       signal.throwIfAborted();show(next);
+    });
+  }
+  function bring(files:File[]){
+    if(!files.length)return;
+    receipt(undefined);confirm(undefined);prepare(undefined);
+    work('Fassungen importieren',async(signal,progress)=>{
+      try{
+        const result=await importEditions(shelf,files,signal,progress);
+        signal.throwIfAborted();receipt(result);
+      }finally{
+        // Even when stopped, earlier atomic imports may have completed.
+        show(await shelf.list());
+      }
     });
   }
   function read(entry:Edition){
@@ -106,7 +121,7 @@ export function FilmProjects({page,change,collection,current,disabled,run,choose
     work('Fassung entfernen',async signal=>{
       signal.throwIfAborted();
       await shelf.remove(entry);
-      confirm(undefined);note(undefined);prepare(undefined);
+      confirm(undefined);note(undefined);prepare(undefined);receipt(undefined);
       show(await shelf.list());
     });
   }
@@ -177,6 +192,23 @@ export function FilmProjects({page,change,collection,current,disabled,run,choose
       </button>
     </div>}
     {page==='saved'&&<>
+      <label className={button+' relative w-full text-center focus-within:ring-2 focus-within:ring-white'}>
+        <Import size={16}/>Fassungen importieren
+        <input aria-label="Fassungen importieren" type="file" multiple disabled={disabled}
+          className="absolute inset-0 w-full cursor-pointer opacity-0"
+          onChange={e=>{const files=Array.from(e.target.files??[]);e.target.value='';bring(files);}}/>
+      </label>
+      <p className={text}>Wähle deine .zero-Kopien aus „Dateien“. Dialogbücher und Serienmappen bis 500 MiB je Datei werden hier zusätzlich gespeichert. Dein offenes Projekt bleibt erhalten.</p>
+      {children}
+      {transfer&&<div role="status" className={'space-y-1 rounded-lg bg-black/20 p-3 '+text}>
+        <p className="text-emerald-200">{transfer.added} neu · {transfer.existing} bereits vorhanden</p>
+        {transfer.full&&<p className="text-amber-100">Speicher voll. {transfer.remaining} noch ausstehend. Du kannst dieselben Dateien später erneut auswählen.</p>}
+        {transfer.failed.length>0&&<div className="text-amber-100">
+          <p>{transfer.failed.length} nicht bestätigt. Bewahre die Originale auf.</p>
+          <ul className="max-h-24 list-inside list-disc overflow-y-auto">{transfer.failed.map((name,i)=>
+            <li className="break-words" key={i}><bdi>{name}</bdi></li>)}</ul>
+        </div>}
+      </div>}
       {catalog?.items.length===0&&<p className={text}>Hier ist noch keine Fassung gespeichert. Öffne eine Datei oder lege ein Projekt an und wähle „Fassung sichern“.</p>}
       {Boolean(catalog?.invalid)&&<p className="text-xs text-amber-100">Ein Eintrag ist unlesbar. Die übrigen Fassungen lassen sich weiter öffnen.</p>}
       <div className="max-h-96 space-y-2 overflow-y-auto">{catalog?.items.map(entry=>
@@ -213,7 +245,7 @@ export function FilmProjects({page,change,collection,current,disabled,run,choose
           onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)work('Projektdatei prüfen',async(s,p)=>choose(await readProjectFile(file,s,p)));}}/>
       </label>
       {example&&!current&&<button type="button" className="min-h-11 w-full text-xs font-medium text-[#ffc2a6]" disabled={disabled} onClick={example}>Beispiele ansehen</button>}
-      {children}
+      {page==='new'&&children}
     </>}
   </section>;
 }

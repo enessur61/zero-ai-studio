@@ -7,6 +7,11 @@ const prefix='zero-local-film-v2:'+scope+':';
 const name=prefix+RELEASE.id;
 const files=new Map(RELEASE.files.map(file=>[new URL(file.path,scope).href,file]));
 const index=new URL('index.html',scope).href;
+// Static hosts can redirect /index.html to /. Both are valid launch URLs.
+// Match only the exact, known entry links, never login or API parameters.
+const starts=new Set([scope,index].flatMap(base=>[
+  base,...[40,41,42,43].map(version=>base+'?dialog='+version),
+]));
 const media=[...files].filter(([,file])=>file.media);
 const speech=[...files].filter(([,file])=>file.speech);
 const stories=[...files].filter(([,file])=>file.story);
@@ -149,7 +154,7 @@ self.addEventListener('fetch',event=>{
   // WebKit can include the in-page fragment on a cold launch. Only the
   // explicit versioned entry is an alias. Ignore all other query strings.
   const path=request.url.split('#',1)[0];
-  const key=path===scope||path===index+'?dialog=40'||path===index+'?dialog=41'||path===index+'?dialog=42'?index:path;
+  const key=starts.has(path)?index:path;
   const file=files.get(key);
   if(!file)return;
   event.respondWith((async()=>{

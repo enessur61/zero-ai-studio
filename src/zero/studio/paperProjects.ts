@@ -33,19 +33,23 @@ function describe(data:Collection,meta:Pick<Edition,'id'|'size'|'stamp'|'time'|'
     voices:books.reduce((n,b)=>n+b.lines.filter(l=>l.track).length,0)});
 }
 
-export async function readProjectFile(file:File,signal:AbortSignal,progress?:Progress,expected?:Edition){
+async function inspectProject(file:File,signal:AbortSignal,progress?:Progress,expected?:Edition){
   signal.throwIfAborted();
   if(file.size>bookLimit)throw Error('Die Projektdatei ist größer als 500 MiB.');
   const info=await openPackage([file],300000,bookLimit,signal,true);
   const version=info?.manifest?.version;
   if(!info||version!=='ZERO-Serie-1'&&version!=='ZERO-Dialog-1')throw Error('Wähle ein Dialogbuch oder eine Serienmappe von ZERO.');
-  const kind=version==='ZERO-Serie-1'?'series':'dialog';
+  const kind:Edition['kind']=version==='ZERO-Serie-1'?'series':'dialog';
   if(expected&&(info.id!==expected.id||file.size!==expected.size||expected.kind!==kind))throw Error(bookUnavailable);
   const data:Collection=kind==='series'?await loadSeries(file,signal,progress):
     {book:await loadDialogue(file,signal,info.id),others:[]};
   signal.throwIfAborted();
   if(expected)checkEntry(describe(data,expected),expected);
-  return data;
+  return {data,id:info.id,kind};
+}
+
+export async function readProjectFile(file:File,signal:AbortSignal,progress?:Progress,expected?:Edition){
+  return (await inspectProject(file,signal,progress,expected)).data;
 }
 
 export async function verifiedEdition(store:FilmBooks,key:Edition,signal:AbortSignal,progress?:Progress){
@@ -69,14 +73,63 @@ export async function rememberEdition(store:FilmBooks,data:Collection,signal:Abo
     await saveDialogue(data.book,signal);
   if(file.blob.size>bookLimit)throw Error('Die Mappe ist für eine lokale Fassung zu groß. Sichere die Dialogbücher einzeln.');
   const entry=describe(data,{id:file.id,size:file.blob.size,stamp:crypto.randomUUID(),time:Date.now(),kind:series?'series':'dialog'});
+  return storeChecked(store,entry,file.blob,signal,progress);
+}
+
+async function storeChecked(store:FilmBooks,entry:Edition,blob:Blob,signal:AbortSignal,progress:Progress){
   signal.throwIfAborted();
   progress(45,'Fassung auf diesem Gerät sichern');
   signal.throwIfAborted();
-  const result=await store.add(entry,file.blob,signal);
+  const result=await store.add(entry,blob,signal);
   signal.throwIfAborted();
   // Read through the normal importer. Saving an identical book cannot
   // silently bless a broken or incomplete earlier copy.
   progress(52,'Gespeicherte Fassung prüfen');
   await openEdition(store,result.entry,signal,(v,label)=>progress(52+Math.round(.47*v),label));
   return result;
+}
+
+export type TransferReport={added:number;existing:number;failed:string[];remaining:number;full:boolean};
+
+// A change of origin creates a new local library. Accept only the files
+// the owner picked. The original, fully verified package stays byte-exact,
+// including a series with a single book and the selected episode.
+async function importEntry(file:File,signal:AbortSignal,progress:Progress){
+  const {data,id,kind}=await inspectProject(file,signal,(value,label)=>progress(Math.round(value*.44),label));
+  return describe(data,{kind,id,stamp:crypto.randomUUID(),time:Date.now(),size:file.size});
+}
+
+export async function importEditions(store:FilmBooks,files:readonly File[],signal:AbortSignal,progress:Progress=()=>{}){
+  const report:TransferReport={added:0,existing:0,failed:[],remaining:files.length,full:false};
+  signal.throwIfAborted();
+  // Decode and verify one project at a time. A corrupt file must not
+  // invalidate good neighbours or replace the active book.
+  for(const [i,file] of files.entries()){
+    signal.throwIfAborted();
+    const step:Progress=(value,label)=>progress(Math.floor((i*100+value)/files.length),(i+1)+' von '+files.length+' · '+label);
+    step(0,'Kopie prüfen');
+    let entry:Edition;
+    try{
+      entry=await importEntry(file,signal,step);
+    }catch{
+      signal.throwIfAborted();
+      report.failed.push(file.name);
+      report.remaining--;
+      continue;
+    }
+    try{
+      const {created}=await storeChecked(store,entry,file.slice(0,file.size,'application/octet-stream'),signal,step);
+      if(created)report.added++;else report.existing++;
+    }catch(error){
+      signal.throwIfAborted();
+      if(error&&typeof error==='object'&&'name' in error&&error.name==='QuotaExceededError'){
+        report.full=true;
+        break;
+      }
+      report.failed.push(file.name);
+    }
+    report.remaining--;
+  }
+  signal.throwIfAborted();
+  return report;
 }

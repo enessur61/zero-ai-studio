@@ -164,7 +164,7 @@ export function AnimeDialoguePanel({disabled,onBusy,onCut,showResult,prepareSpee
   const editing=locked||dirty||Boolean(pending);
   useEffect(()=>{
     const reveal=()=>{
-      if((window.location.hash==='#anime-dialog'||!window.location.hash&&['?dialog=40','?dialog=41','?dialog=42'].includes(window.location.search))&&panel.current){
+      if((window.location.hash==='#anime-dialog'||!window.location.hash&&['?dialog=40','?dialog=41','?dialog=42','?dialog=43'].includes(window.location.search))&&panel.current){
         panel.current.open=true;
         panel.current.scrollIntoView({block:'start'});
       }

@@ -1,5 +1,5 @@
 import {test} from 'node:test';
-import {newProduction,openEdition,readProjectFile,rememberEdition,verifiedEdition,type Opening} from '../src/zero/studio/paperProjects.ts';
+import {importEditions,newProduction,openEdition,readProjectFile,rememberEdition,verifiedEdition,type Opening} from '../src/zero/studio/paperProjects.ts';
 import {asCatalog,bookLimit,checkEntry,readEdition,type Edition,type FilmBooks} from '../src/zero/memory/filmBooks.ts';
 import assert from 'node:assert/strict';
 import {adjustTrack,directScript,dialoguePictureKey,exampleText,lead,lineFrames,lineText,scriptFromText,voiceMouth,
@@ -712,4 +712,73 @@ test('quota, cancellation and verification failures never report success or over
   await assert.rejects(rememberEdition(blocked,data,signal),/offline/);
   assert.equal(records.size,1);
   assert.deepEqual(await openEdition(shelf,entry,signal),data);
+});
+
+test('moving addresses preserves native files, distinct edits and the selected episode',async()=>{
+  const {shelf,records}=shelfFixture();
+  const first={book:newProduction(starting),others:[]};
+  const original=await saveDialogue(first.book,signal);
+  const changed=await saveDialogue({...first.book,light:'night'},signal);
+  const single=await saveSeries(first,signal);
+  const next=continueSeries(first,'Die Tür','Tom: Offen.\nAri: Danke.',false);
+  const series=await saveSeries(next,signal);
+  const packages=[original,changed,single,series];
+  const files=packages.map(item=>new File([item.blob],'Kopie.zero'));
+  const damaged=new Uint8Array(await series.blob.arrayBuffer());
+  damaged[damaged.length-4]^=1;
+  const result=await importEditions(shelf,[files[0],new File(['{}'],'alt.zero'),files[1],files[2],
+    new File([damaged],'kaputt.zero'),files[3],new File([original.blob],'anderer Name.zero')],signal);
+  assert.deepEqual(result,{added:4,existing:1,failed:['alt.zero','kaputt.zero'],full:false,remaining:0});
+  assert.equal(records.size,4);
+  for(const item of packages){
+    const stored=records.get(item.id)!;
+    const checked=await verifiedEdition(shelf,stored.entry,signal);
+    assert.deepEqual(await checked.blob.arrayBuffer(),await item.blob.arrayBuffer());
+  }
+  assert.equal(records.get(single.id)!.entry.kind,'series');
+  assert.equal(records.get(single.id)!.entry.episodes,1);
+  const restored=await openEdition(shelf,records.get(series.id)!.entry,signal);
+  assert.deepEqual(restored,await loadSeries(files[3],signal));
+  assert.deepEqual(restored.book.credits,next.book.credits);
+  assert.deepEqual(restored.others[0].credits,first.book.credits);
+  assert.equal((await openEdition(shelf,records.get(changed.id)!.entry,signal)).book.light,'night');
+  assert.deepEqual(await importEditions(shelf,files,signal),{added:0,existing:4,failed:[],full:false,remaining:0});
+});
+
+test('transfer never replaces or reports success for an unreadable earlier copy',async()=>{
+  const {shelf,records}=shelfFixture();
+  const book=newProduction(starting);
+  const {entry}=await rememberEdition(shelf,{book,others:[]},signal);
+  const file=new File([records.get(entry.id)!.blob],'Original.zero');
+  const broken=new Blob(['unlesbar']);
+  records.get(entry.id)!.blob=broken;
+  assert.deepEqual(await importEditions(shelf,[file],signal),
+    {added:0,existing:0,failed:['Original.zero'],remaining:0,full:false});
+  assert.equal(records.get(entry.id)!.blob,broken);
+  assert.equal(records.get(entry.id)!.entry.stamp,entry.stamp);
+});
+
+test('transfer stops on quota or cancellation and can resume with the same files',async()=>{
+  const {shelf,records}=shelfFixture();
+  const files:File[]=[];
+  for(const title of ['Eins','Zwei','Drei']){
+    const copy=await saveDialogue(newProduction({...starting,title}),signal);
+    files.push(new File([copy.blob],title+'.zero'));
+  }
+  let writes=0;
+  const limited:FilmBooks={...shelf,async add(...args){
+    if(++writes===2)throw new DOMException('Full','QuotaExceededError');
+    return shelf.add(...args);
+  }};
+  assert.deepEqual(await importEditions(limited,files,signal),{added:1,existing:0,failed:[],remaining:2,full:true});
+  assert.equal(writes,2);
+  assert.equal(records.size,1);
+  const stop=new AbortController();
+  await assert.rejects(importEditions(shelf,files,stop.signal,(_,label)=>{
+    if(label.startsWith('3 von'))stop.abort();
+  }),{name:'AbortError'});
+  assert.equal(records.size,2);
+  await assert.rejects(importEditions(shelf,files,AbortSignal.abort()),{name:'AbortError'});
+  assert.deepEqual(await importEditions(shelf,files,signal),{added:1,existing:2,failed:[],remaining:0,full:false});
+  assert.equal(records.size,3);
 });

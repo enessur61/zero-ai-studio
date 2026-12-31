@@ -93,7 +93,7 @@ function Studio(){
     <header className="mb-3 flex items-center gap-2">
       <img src="./zero-icon.svg" alt="" width="34" height="34"/>
       <span className="text-sm font-bold tracking-[0.18em]">ZERO</span>
-      <span className="ml-auto text-xs text-slate-400">Version 42 · Auf diesem Gerät</span>
+      <span className="ml-auto text-xs text-slate-400">Version 43 · Auf diesem Gerät</span>
     </header>
     <Offline/>
     <div className="space-y-3">
