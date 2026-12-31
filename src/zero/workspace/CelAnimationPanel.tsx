@@ -4,7 +4,8 @@ import { shareOrDownloadVideo, triggerBrowserDownload } from '../../../lib/video
 import { checkLayers, distributeExposures, exposurePlan, fps, frameLimit, openDrawing, paintLayer, type Sheet } from '../studio/celAnimation.ts';
 import { makeCelMovie } from '../studio/celMovie.ts';
 import { celArchivePart,planCelArchive,readCelArchive,type CelArchive } from '../studio/celProject.ts';
-import { CelCutPanel } from './CelCutPanel.tsx';
+import { AnimeScenePanel } from './AnimeScenePanel.tsx';
+import { CelCutPanel, type AnimeClip } from './CelCutPanel.tsx';
 import { CelVideoPlayer } from './CelVideoPlayer.tsx';
 import { PencilTest } from './PencilTest.tsx';
 import { drawingSamples,hasCraneSample,readCraneSample,type DrawingSample } from './craneSample.ts';
@@ -24,14 +25,14 @@ function FileChoice({text,disabled,multiple,onFiles}:{text:string;disabled:boole
   </label>;
 }
 
-function Result({result,cut=false}:{result:Movie&{audio?:boolean};cut?:boolean}){
+function Result({result,cut=false,anime=false}:{result:Movie&{audio?:boolean};cut?:boolean;anime?:boolean}){
   const [feedback,setFeedback]=useState('');
   const [sharing,setSharing]=useState(false);
   async function save(onlyDownload:boolean){
     if(sharing)return;
     try{
       setSharing(true);
-      const status=await shareOrDownloadVideo({blob:result.movie,fileName:cut?'ZERO-Folge.mp4':'ZERO-Zeichenfolge.mp4',mimeType:'video/mp4',
+      const status=await shareOrDownloadVideo({blob:result.movie,fileName:anime?'ZERO-Anime.mp4':cut?'ZERO-Folge.mp4':'ZERO-Zeichenfolge.mp4',mimeType:'video/mp4',
         videoDecodeVerified:true,containerVerified:true,skipNativeShare:onlyDownload});
       setFeedback(status==='shared'?'An das Teilen-Menü übergeben.':status==='share-unavailable'?'Bitte „MP4 laden“ verwenden.':
         status==='opened'?'Im neuen Tab geöffnet.':'Der Download wurde angefordert.');
@@ -39,7 +40,7 @@ function Result({result,cut=false}:{result:Movie&{audio?:boolean};cut?:boolean})
     finally{setSharing(false);}
   }
   return <div className="space-y-3">
-    <CelVideoPlayer file={result.movie} name={cut?'Fertige Folge':'Fertige Zeichenfolge'} muted={!result.audio}/>
+    <CelVideoPlayer file={result.movie} name={anime?'Fertige Anime-Szene':cut?'Fertige Folge':'Fertige Zeichenfolge'} muted={!result.audio}/>
     <p className="text-xs leading-5 text-emerald-100">{result.count} Einzelbilder gelesen · {result.width} × {result.height} · {number(result.movie.size/1e6)} MB · {result.audio?'AAC-Stereoton':'ohne Ton'}</p>
     <div className="grid grid-cols-2 gap-2">
       <button type="button" className={primary} onClick={()=>void save(false)} disabled={sharing}>Teilen</button>
@@ -91,6 +92,15 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
   const [activity,setActivity]=useState<{value:number;label:string}>();
   const [movie,setMovie]=useState<Movie>();
   const [cutBusy,setCutBusy]=useState(false);
+  const [animeBusy,setAnimeBusy]=useState(false);
+  const [anime,setAnime]=useState<AnimeClip>();
+  const editor=useRef<HTMLDetailsElement>(null);
+  const cutTarget=useRef<HTMLDetailsElement>(null);
+  function reveal(target:HTMLDetailsElement|null){
+    if(!target)return;
+    target.open=true;
+    target.scrollIntoView({block:'start'});
+  }
   const [backup,setBackup]=useState<{archive:CelArchive;index:number;file:Awaited<ReturnType<typeof celArchivePart>>}>();
   const [notice,setNotice]=useState('');
   const [clear,setClear]=useState(false);
@@ -99,7 +109,7 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
   const n=drawings.length,current=drawings[index];
   const frames=drawings.reduce((total,d)=>total+d.frames,0);
   const span=frames*repetitions;
-  const locked=Boolean(activity)||disabled||cutBusy;
+  const locked=Boolean(activity)||disabled||cutBusy||animeBusy;
   const lo=drawings.slice(0,index).reduce((total,d)=>total+d.frames,0);
   const maxLoops=frames?Math.floor(frameLimit/frames):1;
   useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
@@ -191,7 +201,17 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
     finally{if(active.current===token){active.current=null;setActivity(undefined);}}
   }
   return <>
-  <details className="min-w-0 rounded-2xl border border-white/10 bg-[#151925] px-4 text-sm text-slate-200 [overflow-wrap:anywhere]">
+  <AnimeScenePanel disabled={disabled||Boolean(activity)||cutBusy} onBusy={setAnimeBusy}
+    canTransfer={!n&&!background} onTransfer={({sheet:drawn,silent})=>{
+      if(locked||n||background)return;
+      setSheet(drawn);setMovie(silent);setIndex(0);setOnion(false);setClear(false);
+      setBackup(undefined);setIssue('');setNotice('Alle Zeichnungen übernommen. Die Tonspur bleibt in der Anime-Szene.');
+      reveal(editor.current);
+    }} onCut={clip=>{
+      setAnime(clip);
+      if(clip)reveal(cutTarget.current);
+    }} showResult={result=><Result result={result} anime/>}/>
+  <details ref={editor} className="min-w-0 rounded-2xl border border-white/10 bg-[#151925] px-4 text-sm text-slate-200 [overflow-wrap:anywhere]">
     <summary className="flex min-h-16 cursor-pointer items-center gap-3 py-3">
       <Layers3 size={22} className="shrink-0 text-[#ffc2a6]" aria-hidden="true"/>
       <span className="grow">
@@ -307,7 +327,7 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
       {clear&&<button type="button" className={control+' ml-2'} disabled={locked} onClick={()=>setClear(false)}>Behalten</button>}
     </div>
   </details>
-  <CelCutPanel disabled={disabled||Boolean(activity)} onBusy={setCutBusy} latest={movie?.movie}
+  <CelCutPanel anime={anime} target={cutTarget} disabled={disabled||Boolean(activity)||animeBusy} onBusy={setCutBusy} latest={movie?.movie}
     showResult={result=><Result result={result} cut/>}/>
   </>;
 }

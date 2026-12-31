@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState,type ReactNode} from 'react';
+import {useEffect,useRef,useState,type ReactNode,type Ref} from 'react';
 import {Clapperboard} from 'lucide-react';
 import {CelVideoPlayer} from './CelVideoPlayer.tsx';
 import {CelSoundPanel} from './CelSoundPanel.tsx';
@@ -13,7 +13,8 @@ import {triggerBrowserDownload} from '../../../lib/videoExport.ts';
 
 type Movie=Awaited<ReturnType<typeof makeCelCut>>;
 type Voice={file:File;start:CutClip};
-type Props={disabled:boolean;latest?:Blob;onBusy:(busy:boolean)=>void;showResult:(movie:Movie)=>ReactNode};
+export type AnimeClip={movie:Blob;sounds:SoundCue[];voice?:File};
+type Props={disabled:boolean;latest?:Blob;anime?:AnimeClip;target?:Ref<HTMLDetailsElement>;onBusy:(busy:boolean)=>void;showResult:(movie:Movie)=>ReactNode};
 const control='min-h-11 rounded-lg border border-white/15 bg-white/[.04] px-2 py-2 text-xs font-medium text-slate-100 disabled:opacity-40';
 const primary='min-h-12 w-full rounded-lg bg-[#ffc2a6] px-3 py-2 text-sm font-semibold text-[#241627] disabled:opacity-40';
 const dropdown='mt-1 min-h-11 w-full min-w-0 max-w-full truncate rounded-lg bg-slate-800 px-2 text-base text-white';
@@ -41,7 +42,7 @@ function VoicePreview({file}:{file:File}){
   return url?<audio aria-label="Eigene Aufnahme" controls preload="metadata" className="max-w-full w-full" src={url}/>:null;
 }
 
-export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
+export function CelCutPanel({disabled,latest,anime,target,onBusy,showResult}:Props){
   const [clips,setClips]=useState<CutClip[]>([]);
   const [index,setIndex]=useState(0);
   const [voice,setVoice]=useState<Voice>();
@@ -113,6 +114,18 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
       setNotice(files.length===1?'Eine Einstellung hinzugefügt.':files.length+' Einstellungen hinzugefügt.');
     });
   }
+  function appendAnime(){
+    if(!anime||locked||max)return;
+    void run(async(signal,progress)=>{
+      if(voice&&anime.voice)throw Error('Die Folge hat bereits eine Aufnahme. Sichere den Schnitt oder wähle eine Szene ohne zweite Stimme.');
+      progress(20,'Anime-Szene prüfen');
+      const file=new File([anime.movie],'Nao-'+label(n)+'.mp4',{type:'video/mp4'});
+      const clip={...await inspectCutClip(file,signal),sounds:anime.sounds.slice()};
+      signal.throwIfAborted();
+      change([...clips,clip],n,anime.voice?{file:anime.voice,start:clip}:voice);
+      setNotice('Anime-Szene angehängt. Die Geräusche lassen sich hier einzeln bearbeiten.');
+    });
+  }
   function changeSounds(cues:SoundCue[]){
     if(locked||!current)return false;
     try{
@@ -167,7 +180,7 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
       setNotice('Schnittprojekt mit '+loaded.clips.length+' Einstellungen geöffnet.');
     });
   }
-  return <details className="min-w-0 rounded-2xl border border-white/10 bg-[#151925] px-4 text-sm text-slate-200 [overflow-wrap:anywhere]">
+  return <details ref={target} className="min-w-0 rounded-2xl border border-white/10 bg-[#151925] px-4 text-sm text-slate-200 [overflow-wrap:anywhere]">
     <summary className="flex min-h-16 cursor-pointer items-center gap-3 py-3">
       <Clapperboard size={22} className="shrink-0 text-[#ffc2a6]" aria-hidden="true"/>
       <span className="grow">
@@ -187,6 +200,7 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
       {!n&&hasCraneSample()&&<button type="button" className={hasFlightSample()?control+' w-full':primary} disabled={locked} onClick={()=>restore('cut')}>
         Papierkranich im Schnitt öffnen · 13,96 MB
       </button>}
+      {anime&&<button type="button" className={primary} disabled={locked||max} onClick={appendAnime}>Anime-Szene anhängen</button>}
       <Pick text={n?'Weitere Clips':'Clips wählen'} locked={locked||max} onFiles={add}/>
       {!n&&<label className={control+' relative flex items-center justify-center focus-within:ring-2 focus-within:ring-white'}>
         Schnittprojekt öffnen
