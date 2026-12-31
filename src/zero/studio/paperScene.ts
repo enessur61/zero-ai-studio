@@ -56,7 +56,14 @@ async function expose(s:AnimeSettings,guide:Guide|undefined,signal:AbortSignal,a
   if(typeof Worker==='undefined'||typeof OffscreenCanvas==='undefined')return false;
   const count=frameCount(s);
   let worker:Worker;
-  try{worker=new Worker(new URL('./paper/expose.mjs',import.meta.url),{type:'module',name:'ZERO-Zeichnungen'});}
+  try{
+    // The device build must be able to draw the first new frame even when
+    // service workers are unavailable and only this window remains open.
+    if(import.meta.env?.MODE==='local-film'){
+      const {default:Embedded}=await import('./paper/expose.mjs?worker&inline');
+      worker=new Embedded({name:'ZERO-Zeichnungen'});
+    }else worker=new Worker(new URL('./paper/expose.mjs',import.meta.url),{type:'module',name:'ZERO-Zeichnungen'});
+  }
   catch{return false;}
   let frame=0;
   try{

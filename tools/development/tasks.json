@@ -687,6 +687,7 @@
         "src/zero/workspace/localFilm/index.html",
         "src/zero/workspace/localFilm/film.css",
         "src/zero/workspace/localFilm/entry.tsx",
+        "src/zero/workspace/localFilm/setup.ts",
         "src/zero/workspace/localFilm/example.tsx",
         "src/zero/workspace/localFilm/files.ts",
         "src/zero/workspace/localFilm/offline.js",

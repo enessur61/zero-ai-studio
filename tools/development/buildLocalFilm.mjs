@@ -1,6 +1,7 @@
 // Build the device-only film editor. No public folder, environment files,
 // database, provider SDK, session cookie, or online Studio entry point.
 import {createHash} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
 import {readFile,mkdir,writeFile,readdir,rename,rm,mkdtemp,lstat,copyFile} from 'node:fs/promises';
 import {dirname,basename,resolve,join,extname} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -54,7 +55,7 @@ const types={
   '.wasm':'application/wasm',
 };
 async function release(out){
-  const files=[];
+  const files=[],kit={};
   for(const path of (await readdir(out,{recursive:true})).sort()){
     const item=join(out,path);
     const stat=await lstat(item);
@@ -63,17 +64,26 @@ async function release(out){
     if(!stat.isFile()||!type||!stat.size||stat.size>25*1024*1024||!/^([a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+$/.test(path)){
       throw Error('Unexpected static file '+path);
     }
-    files.push({path,bytes:stat.size,type,sha:sha(await readFile(item))});
+    const data=await readFile(item);
+    const media=/^sample\/(film|project)-[0-9]+\.bin$/.test(path);
+    files.push({path,bytes:stat.size,type,sha:sha(data),media});
+    // Install from the build, never cache the authenticated gateway's HTML.
+    // Include the complete small editor and cover, no movie/project bytes.
+    if(!media)kit[path]=gzipSync(data,{level:9}).toString('base64');
   }
   const worker=await readFile(join(source,'offline.js'),'utf8');
-  const id=sha(JSON.stringify({files,worker,policy}));
-  await writeFile(join(out,'offline.js'),'const RELEASE='+JSON.stringify({id,policy,files})+';\n'+worker);
+  const id=sha(JSON.stringify({files,worker,policy,kit}));
+  const program='const RELEASE='+JSON.stringify({id,policy,files})+';\nconst KIT='+JSON.stringify(kit)+';\n'+worker;
+  if(Buffer.byteLength(program)>4*1024*1024)throw Error('Unexpected offline program size');
+  await writeFile(join(out,'offline.js'),program);
   await writeFile(join(out,'_headers'),[
     '/*','  Content-Security-Policy: '+policy,'  Referrer-Policy: no-referrer',
     '  X-Content-Type-Options: nosniff','  X-Frame-Options: DENY','  Cache-Control: private, no-store',
     '  X-Robots-Tag: noindex, nofollow','  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()','',
   ].join('\n'));
-  return {id,entries:files.length,offlineBytes:files.reduce((total,row)=>total+row.bytes,0),largest:Math.max(...files.map(row=>row.bytes))};
+  return {id,entries:files.length,offlineBytes:files.filter(file=>!file.media).reduce((total,row)=>total+row.bytes,0),
+    optionalBytes:files.filter(file=>file.media).reduce((total,row)=>total+row.bytes,0),
+    largest:Math.max(Buffer.byteLength(program),...files.map(row=>row.bytes))};
 }
 
 async function metadata(out,appleOnly){
@@ -112,10 +122,10 @@ export async function buildLocalFilm(destination,sampleDir,appleOnly=false){
   try{
     const example=sampleDir?await addExample(out,resolve(sampleDir)):null;
     await build({
-      root:source,base:'./',publicDir:false,configFile:false,envDir:false,
+      root:source,base:'./',publicDir:false,configFile:false,envDir:false,mode:'local-film',
       plugins:[react(),tailwind()],logLevel:'error',
       define:{__ZERO_FILM_EXAMPLE__:JSON.stringify(example)},
-      build:{outDir:out,emptyOutDir:false,sourcemap:false,target:['safari17','chrome112'],reportCompressedSize:false},
+      build:{outDir:out,emptyOutDir:false,sourcemap:false,rolldownOptions:{output:{codeSplitting:false}},target:['safari17','chrome112'],reportCompressedSize:false},
     });
     await metadata(out,appleOnly);
     const report=await release(out);

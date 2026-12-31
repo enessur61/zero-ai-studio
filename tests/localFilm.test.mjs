@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {gzipSync,gunzipSync} from 'node:zlib';
 import {readFile,mkdtemp,rm,readdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -20,12 +21,18 @@ test('only the local editor and its licensed, pinned dependencies enter the port
     await writeFile(join(tmp,'ignored.private'),'EXCLUDE_PRIVATE_FILE');
     const report=await buildLocalFilm(dest);
     const all=await readdir(dest,{recursive:true});
-    const config=(await readFile(join(dest,'offline.js'),'utf8')).split('\n')[0];
+    const [config,body]=(await readFile(join(dest,'offline.js'),'utf8')).split('\n');
+    const kit=JSON.parse(body.slice('const KIT='.length,-1));
     const release=JSON.parse(config.slice('const RELEASE='.length,-1));
     assert.equal(report.id,release.id);
     assert.ok(report.largest<25*1024*1024);
-    assert.ok(release.files.some(item=>item.path.startsWith('assets/browserAacExport-')));
-    assert.ok(release.files.some(item=>item.path.startsWith('assets/expose-')));
+    assert.ok(report.offlineBytes<3_000_000);
+    assert.equal(report.optionalBytes,0);
+    const entry=release.files.find(item=>/^assets\/index-.*\.js$/.test(item.path));
+    const js=await readFile(join(dest,entry.path),'utf8');
+    assert.doesNotMatch(js,/\bimport\s*\(/);
+    assert.match(js,/ZERO-Zeichnungen/);
+    assert.equal(Object.keys(kit).length,release.files.length);
     const allowed=['_headers','offline.js','assets',...release.files.map(item=>item.path)];
     assert.deepEqual(all.sort(),allowed.sort());
     const manifest=JSON.parse(await readFile(join(dest,'manifest.webmanifest'),'utf8'));
@@ -34,6 +41,7 @@ test('only the local editor and its licensed, pinned dependencies enter the port
     for(const entry of release.files){
       const bytes=await readFile(join(dest,entry.path));
       assert.equal(bytes.length,entry.bytes);
+      assert.deepEqual(gunzipSync(Buffer.from(kit[entry.path],'base64')),bytes);
       assert.equal(digest(bytes),entry.sha);
       assert.doesNotMatch(entry.path,/sample|\.map$|\.env|\.sql|\.zero$|\.mp4$/);
       if(entry.type==='text/javascript'||entry.type==='text/html'){
@@ -87,13 +95,15 @@ test('static delivery parts reassemble one exact file and fail on corruption, ex
 });
 
 async function harness(){
-  const files=new Map([['index.html','<h1>ZERO</h1>'],['assets/film.js','void 0'],['assets/test.bin','xyz']]);
+  const files=new Map([['index.html','<h1>ZERO</h1>'],['assets/film.js','void 0'],['assets/test.bin','xyz'],['sample/film-0.bin','abc'],['sample/film-1.bin','def']]);
   const release={id:'a',policy:"default-src 'none'",files:[...files].map(([path,data])=>({
-    path,sha:digest(data),bytes:data.length,type:'text/plain',
+    path,sha:digest(data),bytes:data.length,type:'text/plain',media:path.startsWith('sample/'),
   }))};
-  const events=new Map(),storage=new Map(),calls=[];
-  const self={registration:{scope},clients:{async claim(){}},addEventListener:(type,fn)=>events.set(type,fn)};
-  const conditions={full:false,wrong:false,redirect:false,offline:false};
+  const events=new Map(),storage=new Map(),calls=[],alerts=[];
+  const self={registration:{scope},clients:{async claim(){},async matchAll(){
+    return [{url:scope,postMessage:event=>alerts.push(event.reason)}];
+  }},addEventListener:(type,fn)=>events.set(type,fn)};
+  const conditions={full:false,wrong:false,login:false,offline:false};
   const caches={
     async keys(){return [...storage.keys()];},
     async delete(name){return storage.delete(name);},
@@ -116,13 +126,17 @@ async function harness(){
     assert.ok(address.startsWith(scope));
     calls.push(address);
     if(conditions.offline)throw Error('offline');
-    if(conditions.redirect&&address===url('index.html'))throw Error('redirect');
     const path=address.slice(scope.length)||'index.html';
-    if(conditions.wrong&&path==='assets/test.bin')return new Response('abc');
+    if(conditions.login&&path==='sample/film-1.bin')return new Response('sign in',{status:401});
     if(!files.has(path))throw Error('unexpected fetch');
     return new Response(files.get(path));
   };
-  vm.runInNewContext(await read('offline.js'),{self,fetch,Response,caches,crypto,URL,RELEASE:release});
+  const kit={};
+  for(const [path,data] of files)if(!path.startsWith('sample/')){
+    Object.defineProperty(kit,path,{get:()=>gzipSync(conditions.wrong?'corrupt':data).toString('base64')});
+  }
+  vm.runInNewContext(await read('offline.js'),{self,fetch,Response,caches,crypto,URL,
+    setTimeout,clearTimeout,AbortController,atob,DecompressionStream,RELEASE:release,KIT:kit});
   function dispatch(type,data={}){
     let completed;
     const waitUntil=work=>{completed=work;};
@@ -135,19 +149,21 @@ async function harness(){
     await dispatch('message',{data:{type:'ZERO_FILM_STATUS',entry,repair},ports:[{postMessage:m=>{value=m.ready;}}]});
     return value;
   }
-  return {dispatch,get,conditions,storage,calls,ready};
+  return {dispatch,get,conditions,storage,calls,ready,alerts};
 }
 
 test('offline worker stays within its verified files and leaves private routes and other caches alone',async()=>{
   const {dispatch,get,conditions,storage,calls,ready}=await harness();
-  conditions.redirect=true;
-  const other='zero-local-film-v1:https://studio.example/other/:b';
+  conditions.offline=true;
+  const other='zero-local-film-v2:https://studio.example/other/:b';
+  const older='zero-local-film-v1:'+scope+':previous';
+  storage.set(older,new Map());
   storage.set(other,new Map());
   storage.set('zero-ai-studio-shell-v1',new Map());
   await dispatch('install');await dispatch('activate');
   assert.equal(await ready(),true);
   assert.equal(await ready(false,url('assets/new.js')),false);
-  assert.ok(storage.has(other)&&storage.has('zero-ai-studio-shell-v1'));
+  assert.ok(storage.has(other)&&storage.has(older)&&storage.has('zero-ai-studio-shell-v1'));
   const count=calls.length;
   conditions.offline=true;
   for(const path of ['','index.html','assets/film.js','assets/test.bin']){
@@ -161,23 +177,52 @@ test('offline worker stays within its verified files and leaves private routes a
   assert.equal(get(scope,{method:'POST'}),undefined);
   assert.equal(get(scope,{headers:{Range:'bytes=0-1'}}),undefined);
   assert.equal(calls.length,count);
-  const cache=storage.get('zero-local-film-v1:'+scope+':a');
+  const cache=storage.get('zero-local-film-v2:'+scope+':a');
   cache.delete(url('assets/test.bin'));
   assert.equal(await ready(),false);
-  assert.equal(await ready(true),false);
-  conditions.offline=false;
   assert.equal(await ready(true),true);
-  assert.equal(calls.at(-1),url('assets/test.bin'));
+  assert.deepEqual(calls,[]);
   assert.equal(await (await get(url('assets/test.bin'))).text(),'xyz');
 });
 
 test('a full device or incorrect asset never publishes a partial installation or removes a previous release',async()=>{
   for(const reason of ['wrong','full']){
-    const {conditions,storage,dispatch}=await harness();
-    const previous='zero-local-film-v1:'+scope+':prior';
+    const {conditions,storage,dispatch,alerts}=await harness();
+    const previous='zero-local-film-v2:'+scope+':prior';
     storage.set(previous,new Map());
     conditions[reason]=true;
-    await assert.rejects(dispatch('install'),reason==='wrong'?/Wrong file/:/No space/);
+    await assert.rejects(dispatch('install'),reason==='wrong'?/format/:/No space/);
+    assert.deepEqual(alerts,[reason==='wrong'?'format':'quota']);
     assert.deepEqual([...storage.keys()],[previous]);
   }
+});
+
+test('optional film stops at a login page, preserves offline tools and resumes at the missing part',async()=>{
+  const {dispatch,get,conditions,calls,ready}=await harness();
+  const messages=[];
+  const request=async()=>dispatch('message',{data:{type:'ZERO_FILM_STATUS',entry:url('assets/film.js'),example:true},
+    source:{url:scope},ports:[{postMessage:message=>messages.push(message)}]});
+  await dispatch('install');await dispatch('activate');
+  assert.deepEqual(calls,[]);
+  conditions.login=true;
+  await request();
+  assert.equal(messages.at(-1).reason,'login');
+  assert.equal(await ready(),true);
+  assert.equal((await get(scope)).headers.get('X-Zero-Film'),'a');
+  conditions.login=false;
+  await request();
+  assert.equal(messages.at(-1).example,true);
+  assert.deepEqual(calls,[url('sample/film-0.bin'),url('sample/film-1.bin'),url('sample/film-1.bin')]);
+  conditions.offline=true;
+  assert.equal(await (await get(url('sample/film-1.bin'))).text(),'def');
+  assert.equal(calls.length,3);
+  assert.equal(await ready(),true);
+});
+
+test('messages from other pages cannot trigger example downloads',async()=>{
+  const {dispatch,calls}=await harness();
+  await dispatch('install');
+  await dispatch('message',{data:{type:'ZERO_FILM_STATUS',entry:url('assets/film.js'),example:true},
+    source:{url:url('../studio/')},ports:[{postMessage:()=>assert.fail('wrong scope')}]});
+  assert.deepEqual(calls,[]);
 });
