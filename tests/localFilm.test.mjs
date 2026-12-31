@@ -6,13 +6,42 @@ import {readFile,mkdtemp,rm,readdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import vm from 'node:vm';
-import {buildLocalFilm} from '../tools/development/buildLocalFilm.mjs';
+import {buildCloudflareFilm,buildLocalFilm} from '../tools/development/buildLocalFilm.mjs';
 import {readExample} from '../src/zero/workspace/localFilm/files.ts';
 
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const scope='https://studio.example/film/';
 const url=path=>new URL(path,scope).href;
 const read=path=>readFile(new URL('../src/zero/workspace/localFilm/'+path,import.meta.url),'utf8');
+
+test('the main host reserves /film/ for local storage and never routes API requests to the editor',async()=>{
+  const tmp=await mkdtemp(join(tmpdir(),'zero-assets-'));
+  const dest=join(tmp,'web');
+  try{
+    await writeFile(join(tmp,'.env'),'EXCLUDE_PRIVATE_FILE');
+    const {manifest,contentTypes,config,entries}=await buildCloudflareFilm(dest);
+    assert.deepEqual((await readdir(dest)).sort(),['_headers','_redirects','film']);
+    assert.equal(await readFile(join(dest,'_redirects'),'utf8'),'/ /film/ 302\n');
+    const headers=await readFile(join(dest,'_headers'),'utf8');
+    assert.match(headers,/Content-Security-Policy: .*frame-ancestors 'none'/);
+    assert.match(headers,/Cache-Control: private, no-store/);
+    assert.deepEqual(config,{html_handling:'auto-trailing-slash',not_found_handling:'none',run_worker_first:false});
+    assert.equal(Object.keys(manifest).length,entries+1);
+    assert.equal(contentTypes['/film/offline.js'],'text/javascript');
+    assert.equal(contentTypes['/film/index.html'],'text/html');
+    assert.equal(contentTypes['/film/manifest.webmanifest'],'application/manifest+json');
+    assert.deepEqual(Object.keys(manifest).sort(),(await readdir(join(dest,'film'),{recursive:true})).filter(s=>s!=='assets').map(s=>'/film/'+s).sort());
+    for(const [path,{hash,size}] of Object.entries(manifest)){
+      assert.match(path,/^\/film\//);
+      assert.doesNotMatch(path,/sample|speech|\.map$|\.env|\.zero$|\.mp4$|\/api\/|_headers|_redirects/);
+      const body=await readFile(join(dest,path));
+      assert.equal(size,body.length);
+      assert.equal(hash,digest(body.toString('base64')+path.split('.').at(-1)).slice(0,32));
+      assert.doesNotMatch(body.toString(),/EXCLUDE_PRIVATE_FILE/);
+    }
+    await assert.rejects(buildCloudflareFilm(dest),/new output/);
+  }finally{await rm(tmp,{recursive:true,force:true});}
+});
 
 test('only the local editor and its licensed, pinned dependencies enter the portable build',async()=>{
   const tmp=await mkdtemp(join(tmpdir(),'zero-local-'));

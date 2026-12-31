@@ -210,13 +210,58 @@ export async function buildLocalFilm(destination,sampleDir,appleOnly=false,dialo
   }finally{await rm(out,{recursive:true,force:true});}
 }
 
+// Keep the device library and service worker at one permanent path. The
+// temporary root redirect can later be replaced by the full studio. Never
+// fall through to an HTML shell on API, login or unrelated media requests.
+// The build has no credentials, deployment or server-side script.
+export async function buildCloudflareFilm(destination){
+  const dest=resolve(destination);
+  if(await lstat(dest).catch(error=>{if(error.code!=='ENOENT')throw error;}))throw Error('Choose a new output directory');
+  const out=await mkdtemp(join(dirname(dest),'.'+basename(dest)+'-'));
+  try{
+    const film=join(out,'film');
+    const report=await buildLocalFilm(film);
+    if(report.optionalBytes||report.storyBytes||report.voiceBytes)throw Error('Unexpected media');
+    await rename(join(film,'_headers'),join(out,'_headers'));
+    await writeFile(join(out,'_redirects'),'/ /film/ 302\n');
+    const manifest={},contentTypes={};
+    for(const path of (await readdir(film,{recursive:true})).sort()){
+      if(path==='assets')continue;
+      if(!/^(?:index\.html|offline\.js|manifest\.webmanifest|apple-touch-icon\.png|zero-icon\.svg|licenses\.txt|assets\/(?:index|expose)-[\w-]+\.(?:js|css))$/.test(path)){
+        throw Error('Unexpected file in static editor');
+      }
+      const file=join(film,path);
+      if(!(await lstat(file)).isFile())throw Error('Unexpected file type');
+      const bytes=await readFile(file);
+      const suffix=extname(path);
+      const url='/film/'+path;
+      // Cloudflare direct uploads accept a 32-character hexadecimal ID.
+      // Identity for the offline cache still uses the full SHA-256 digest.
+      const hash=sha(bytes.toString('base64')+suffix.slice(1)).slice(0,32);
+      manifest[url]={hash,size:bytes.length};
+      contentTypes[url]=types[suffix];
+    }
+    if(!manifest['/film/index.html']||!manifest['/film/offline.js']||Object.keys(manifest).length!==report.entries+1){
+      throw Error('Incomplete static editor');
+    }
+    await rename(out,dest);
+    // Metadata belongs to the publisher, never to the served files.
+    return {...report,manifest,contentTypes,config:{html_handling:'auto-trailing-slash',not_found_handling:'none',run_worker_first:false}};
+  }finally{await rm(out,{recursive:true,force:true});}
+}
+
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
   const args=process.argv.slice(2);
-  const appleOnly=args[0]==='--apple-preview';
-  if(appleOnly)args.shift();
-  const speech=args[0]==='--sprechprobe';
-  if(speech)args.shift();
-  const [out,sample,voices,story,sequel,...extra]=args;
-  if(!out||extra.length)throw Error('Use buildLocalFilm.mjs [--apple-preview [--sprechprobe]] <new-output> [verified-Nao-folder] [verified-dialogue-folder] [verified-Nachtpost-file] [verified-sequel-file]');
-  console.log(JSON.stringify(await buildLocalFilm(out,sample,appleOnly,voices,speech,story,sequel)));
+  if(args.includes('--cloudflare')){
+    if(args.length!==2||args[0]!=='--cloudflare'||!args[1]||args[1].startsWith('--'))throw Error('Use buildLocalFilm.mjs --cloudflare <new-output>');
+    console.log(JSON.stringify(await buildCloudflareFilm(args[1])));
+  }else{
+    const appleOnly=args[0]==='--apple-preview';
+    if(appleOnly)args.shift();
+    const speech=args[0]==='--sprechprobe';
+    if(speech)args.shift();
+    const [out,sample,voices,story,sequel,...extra]=args;
+    if(!out||extra.length)throw Error('Use buildLocalFilm.mjs [--apple-preview [--sprechprobe]] <new-output> [verified-Nao-folder] [verified-dialogue-folder] [verified-Nachtpost-file] [verified-sequel-file]');
+    console.log(JSON.stringify(await buildLocalFilm(out,sample,appleOnly,voices,speech,story,sequel)));
+  }
 }
